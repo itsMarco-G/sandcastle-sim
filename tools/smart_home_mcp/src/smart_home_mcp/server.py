@@ -43,6 +43,7 @@ DEVICE_DOMAINS = {
     "binary_sensor",
     "media_player",
     "vacuum",
+    "scene",
 }
 
 # Platforms (integrations) whose entities are HA infrastructure
@@ -745,6 +746,261 @@ async def set_light(
     except RuntimeError as exc:
         return {"error": f"HA service call failed: {exc}"}
     return await _post_control_state(ha, entity_id)
+
+
+# --------------------------------------------------------------------------- #
+# Scenes                                                                      #
+# --------------------------------------------------------------------------- #
+# HA-native scene services map cleanly onto four agent tools:
+#
+#   scene.turn_on  ->  apply_scene(scene_id)            apply a saved scene
+#   scene.apply    ->  apply_states(entities)           one-shot, no save
+#   scene.create   ->  save_scene(scene_id, ...)        register new scene
+#   scene.delete   ->  delete_scene(scene_id)           remove a scene
+#
+# Curated scenes live in ha-config/scenes.yaml (persistent). Scenes
+# created via save_scene at runtime are transient (HA loses them on
+# restart) — same behaviour as HA's UI-driven scene-create flow.
+
+
+# Filler words/suffixes the agent (and users) sprinkle into scene
+# references. "my evening scene" / "the evening scene" / "evening
+# scene" / "evening" should all collapse onto the same scene_id so
+# save_scene + apply_scene + delete_scene stay consistent across
+# turns even when the model paraphrases between them.
+_SCENE_FILLER_PREFIXES = ("my ", "the ", "a ")
+_SCENE_FILLER_SUFFIXES = (" scene", " mode", " preset")
+
+
+def _scene_entity_id(scene_id: str) -> str:
+    """Normalise an agent-supplied scene reference to a full entity_id.
+
+    Examples (all collapse to ``scene.evening``):
+        "evening", "Evening", "evening scene", "the evening scene",
+        "my Evening Scene", "scene.evening"
+
+    The full-entity-id input form is passed through unchanged
+    (after lowercasing).
+    """
+    s = (scene_id or "").strip().lower()
+    if not s:
+        return ""
+    if "." in s:
+        # Already a full entity_id; just normalise case.
+        return s
+    # Slugify first so the strip patterns work whether the agent
+    # passes "my evening scene", "my_evening_scene", or "My Evening".
+    s = s.replace(" ", "_").replace("-", "_")
+    s = "".join(c for c in s if c.isalnum() or c == "_").strip("_")
+    # Then strip filler prefix/suffix tokens off the slug. Loop so
+    # a chained "the_my_evening_scene" still collapses cleanly.
+    changed = True
+    while changed:
+        changed = False
+        for pre in _SCENE_FILLER_PREFIXES:
+            tok = pre.strip().rstrip(" ") + "_"
+            if s.startswith(tok):
+                s = s[len(tok):]
+                changed = True
+                break
+        for suf in _SCENE_FILLER_SUFFIXES:
+            tok = "_" + suf.strip().lstrip(" ")
+            if s.endswith(tok):
+                s = s[: -len(tok)]
+                changed = True
+                break
+    s = s.strip("_")
+    return f"scene.{s}" if s else ""
+
+
+@mcp.tool()
+async def apply_scene(scene_id: str) -> Dict[str, Any]:
+    """Apply a saved scene by name.
+
+    Scenes are named multi-device states stored either in HA
+    (curated scenes from scenes.yaml — always available) or in HA's
+    runtime memory (created via ``save_scene`` during a session).
+
+    Use this whenever the user references a scene by name: "movie
+    night", "cozy bedroom", "morning kitchen", "goodnight", or any
+    scene the user has saved earlier. ``scene_id`` accepts either
+    a slug (``movie_night``) or the full entity_id
+    (``scene.movie_night``); friendly forms like "Movie Night" are
+    also slugified automatically.
+
+    For one-shot multi-device control without saving a scene, use
+    ``apply_states`` instead.
+
+    Returns the scene's resulting state, or ``{"error": "..."}``.
+    """
+    eid = _scene_entity_id(scene_id)
+    if not eid:
+        return {"error": "scene_id is required"}
+    if not eid.startswith("scene."):
+        return {"error": f"resolved entity_id is not a scene: {eid!r}"}
+    ha = await _get_ha()
+    try:
+        await ha.call_service(
+            "scene", "turn_on", service_data={"entity_id": eid},
+        )
+    except RuntimeError as exc:
+        return {"error": f"HA service call failed: {exc}"}
+    return await _post_control_state(ha, eid)
+
+
+@mcp.tool()
+async def apply_states(entities: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Apply a one-shot collection of entity states atomically.
+
+    Use this for "set the kitchen for cooking" / "make it cozy in
+    here" style requests where the user wants a multi-device
+    change but isn't asking to save the configuration as a named
+    scene. Equivalent to HA's ``scene.apply`` service.
+
+    ``entities`` is a dict mapping entity_id to a state payload:
+
+        {
+          "light.kitchen_counter": {"state": "on", "brightness": 240},
+          "switch.coffee_machine": {"state": "on"},
+          "cover.living_room_blind": {"state": "open", "current_position": 80}
+        }
+
+    All states apply together (HA orchestrates the parallel writes).
+    No scene is registered — fire-and-forget. This is the fastest
+    path for multi-device control: one tool call instead of N
+    separate turn_on / set_light / set_cover_position calls.
+
+    Returns ``{"applied": <count>, "entities": [...]}`` or
+    ``{"error": "..."}``.
+    """
+    if not isinstance(entities, dict) or not entities:
+        return {"error": "entities must be a non-empty object"}
+    # Light validation: every value must be a dict.
+    for eid, payload in entities.items():
+        if not isinstance(payload, dict):
+            return {"error": f"entity {eid!r} value must be an object, got {type(payload).__name__}"}
+
+    ha = await _get_ha()
+    try:
+        await ha.call_service(
+            "scene", "apply", service_data={"entities": entities},
+        )
+    except RuntimeError as exc:
+        return {"error": f"HA service call failed: {exc}"}
+    return {"applied": len(entities), "entities": sorted(entities.keys())}
+
+
+# Domains whose entities are meaningful to capture when the user
+# says "save the current state" without specifying which devices.
+# Sensors, binary_sensors, vacuum-attribute mirrors etc. are
+# excluded — capturing read-only state in a scene doesn't help.
+_SAVE_SCENE_SNAPSHOT_DOMAINS = frozenset({
+    "light", "switch", "lock", "cover", "climate",
+})
+
+
+@mcp.tool()
+async def save_scene(
+    scene_id: str,
+    entities: Optional[Dict[str, Dict[str, Any]]] = None,
+    snapshot_entities: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Save a new scene by name.
+
+    Three calling modes:
+
+    * **Snapshot the current state** (most common): call with just
+      ``scene_id``. Captures the current state of every user-facing
+      device (lights, switches, locks, blinds, thermostat) into the
+      scene. Use this when the user says "save this as movie night"
+      / "save the current setup as evening" / "remember this as my
+      cooking scene" — the user means "whatever is on right now".
+
+    * **Snapshot specific entities**: pass ``snapshot_entities``
+      as a list of entity_ids. Same mechanism, but limited scope.
+      Use when the user says "save just the bedroom lights as cozy".
+
+    * **Explicit states**: pass ``entities`` as a dict of
+      entity_id -> state payload. Use when describing a scene from
+      scratch ("create a scene called Bright with all lights at 100%").
+
+    Provide at most one of ``entities`` / ``snapshot_entities``.
+    Omitting both triggers the default snapshot-everything mode.
+
+    Scenes saved via this tool are transient: they're registered
+    in HA's runtime and survive within the session but are lost on
+    HA restart. Curated permanent scenes live in
+    ``ha-config/scenes.yaml``.
+
+    ``scene_id`` is slugified — "Movie Night" becomes "movie_night".
+
+    Returns the resulting scene state.
+    """
+    eid = _scene_entity_id(scene_id)
+    if not eid:
+        return {"error": "scene_id is required"}
+    slug = eid.split(".", 1)[1]
+    if entities and snapshot_entities:
+        return {"error": "provide only one of entities or snapshot_entities"}
+
+    service_data: Dict[str, Any] = {"scene_id": slug}
+    if entities:
+        if not isinstance(entities, dict) or not entities:
+            return {"error": "entities must be a non-empty object"}
+        for k, v in entities.items():
+            if not isinstance(v, dict):
+                return {"error": f"entity {k!r} value must be an object"}
+        service_data["entities"] = entities
+    elif snapshot_entities:
+        if not isinstance(snapshot_entities, list) or not snapshot_entities:
+            return {"error": "snapshot_entities must be a non-empty list"}
+        if not all(isinstance(s, str) for s in snapshot_entities):
+            return {"error": "snapshot_entities must contain strings"}
+        service_data["snapshot_entities"] = snapshot_entities
+    else:
+        # Default: snapshot every user-facing controllable device.
+        # The agent rarely wants to enumerate these by hand, and
+        # HA needs at least one entity in the snapshot list.
+        ha = await _get_ha()
+        states, _, _ = await _gather_registries(ha)
+        snapshot = [
+            s["entity_id"] for s in states
+            if s.get("entity_id", "").split(".", 1)[0]
+            in _SAVE_SCENE_SNAPSHOT_DOMAINS
+        ]
+        if not snapshot:
+            return {"error": "no controllable devices found to snapshot"}
+        service_data["snapshot_entities"] = snapshot
+
+    ha = await _get_ha()
+    try:
+        await ha.call_service("scene", "create", service_data=service_data)
+    except RuntimeError as exc:
+        return {"error": f"HA service call failed: {exc}"}
+    return await _post_control_state(ha, eid)
+
+
+@mcp.tool()
+async def delete_scene(scene_id: str) -> Dict[str, Any]:
+    """Remove a saved scene by name.
+
+    Works on transient scenes (those created via ``save_scene``)
+    and on the curated scenes loaded from scenes.yaml. After
+    deletion the scene is no longer available to ``apply_scene``.
+    """
+    eid = _scene_entity_id(scene_id)
+    if not eid:
+        return {"error": "scene_id is required"}
+    if not eid.startswith("scene."):
+        return {"error": f"resolved entity_id is not a scene: {eid!r}"}
+    ha = await _get_ha()
+    try:
+        await ha.call_service(
+            "scene", "delete", service_data={"entity_id": eid},
+        )
+    except RuntimeError as exc:
+        return {"error": f"HA service call failed: {exc}"}
+    return {"deleted": eid}
 
 
 # --------------------------------------------------------------------------- #

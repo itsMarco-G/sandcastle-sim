@@ -1,4 +1,4 @@
-# Smart Home — MCP Tool Contract (v0.1)
+# Smart Home — MCP Tool Contract (v0.2)
 
 This is the **canonical contract** for the smart-home tool surface.
 The MCP server in `tools/smart_home_mcp/` implements it; the agent
@@ -380,6 +380,127 @@ updates as the simulator moves it between rooms.
 
 ---
 
+### Scenes (v0.2)
+
+Scenes are named multi-device states. Two flavours coexist:
+
+- **Curated scenes** — defined in `ha-config/scenes.yaml`, persistent
+  across HA restarts, available out-of-box. Demo seeds:
+  `scene.movie_night`, `scene.cozy_bedroom`, `scene.morning_kitchen`,
+  `scene.goodnight`.
+- **Transient scenes** — created at runtime via `save_scene`. Live
+  in HA's memory only; lost when HA restarts.
+
+Both kinds are addressable by the same four tools below. Discovery
+goes through `list_devices` (the `scene` domain is included).
+
+The MCP server normalises scene_id liberally — agents can pass
+"movie_night", "Movie Night", "the movie night scene", or
+"scene.movie_night" and they all collapse to `scene.movie_night`.
+Filler tokens (`my_`, `the_`, trailing `_scene` / `_mode` / `_preset`)
+are stripped server-side so the slug stays consistent across turns
+even when the model paraphrases.
+
+---
+
+#### `apply_scene`
+
+Apply a saved scene by name.
+
+**Parameters**:
+- `scene_id` (string, required): slug or full entity_id
+
+**Returns**: the resulting scene state (same shape as
+`get_device_state`'s return), or `{"error": "..."}`.
+
+**Description (for the LLM)**:
+> "Apply a saved scene by name. Use whenever the user references
+> a scene: 'movie night', 'cozy bedroom', 'goodnight', or any
+> scene the user has saved earlier. For one-shot multi-device
+> control without saving, use `apply_states` instead."
+
+---
+
+#### `apply_states`
+
+Apply a one-shot multi-device state collection without saving.
+
+**Parameters**:
+- `entities` (object, required): mapping of entity_id → state payload.
+
+**Example**:
+```json
+{
+  "entities": {
+    "light.kitchen_counter": {"state": "on", "brightness": 240},
+    "switch.coffee_machine": {"state": "on"},
+    "cover.living_room_blind": {"state": "open", "current_position": 80}
+  }
+}
+```
+
+**Returns**:
+```json
+{"applied": 3, "entities": ["light.kitchen_counter", ...]}
+```
+
+**Description (for the LLM)**:
+> "Apply a one-shot collection of entity states atomically. Use for
+> 'set the kitchen for cooking' / 'make it cozy in here' style
+> requests where the user wants a multi-device change but isn't
+> asking to save the configuration as a named scene. Equivalent to
+> HA's `scene.apply` service — no scene is registered."
+
+This is the **fastest path for multi-device control**: one tool
+call instead of N separate `turn_on` / `set_light` / `set_cover_position`
+calls. HA orchestrates the writes in parallel.
+
+---
+
+#### `save_scene`
+
+Save a new scene by name. Three calling modes:
+
+**Parameters**:
+- `scene_id` (string, required): user-friendly name; slugified
+- `entities` (object, optional): explicit dict of entity_id → state
+- `snapshot_entities` (array of strings, optional): list of entity_ids
+  whose CURRENT state to capture
+
+Provide at most one of `entities` / `snapshot_entities`.
+**Omitting both** triggers the default "snapshot all controllable
+devices" mode (lights, switches, locks, covers, climate). This is
+the most common case — "save this as movie night" with no other
+arguments needed.
+
+**Returns**: the resulting scene state, or `{"error": "..."}`.
+
+**Description (for the LLM)**:
+> "Save a new scene by name. Most common: just pass `scene_id`
+> alone — the server snapshots all currently-controllable devices.
+> Use `entities` to specify exact states from scratch; use
+> `snapshot_entities` to limit which devices to capture.
+> Saved scenes are transient (lost on HA restart). The agent
+> can save and re-apply within a session."
+
+---
+
+#### `delete_scene`
+
+Remove a scene.
+
+**Parameters**:
+- `scene_id` (string, required)
+
+**Returns**: `{"deleted": "scene.<slug>"}` or `{"error": "..."}`.
+
+**Description (for the LLM)**:
+> "Remove a saved scene by name. Works on transient scenes
+> (created via `save_scene`) and curated scenes loaded from
+> scenes.yaml — though the latter come back on next HA restart."
+
+---
+
 ### Events
 
 #### `list_recent_events`
@@ -525,8 +646,11 @@ collide with media tooling later.)
 
 ## 6. Versioning
 
-- **v0.1** (this doc): initial surface, twelve tools + one
-  notification kind.
+- **v0.1**: initial surface, twelve tools + one notification kind.
+- **v0.2** (this doc): adds the scenes family — `apply_scene`,
+  `apply_states`, `save_scene`, `delete_scene`. Scene domain added
+  to `list_devices`. The `media_control` tool name remains reserved.
+  Curated scenes ship in `ha-config/scenes.yaml`.
 - Breaking changes (rename a tool, change a return shape, drop a
   parameter) bump the minor version.
 - Additive changes (new tool, new optional parameter, new

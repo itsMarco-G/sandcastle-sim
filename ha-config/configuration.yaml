@@ -7,6 +7,11 @@
 
 default_config:
 
+# Curated demo scenes loaded from scenes.yaml. The smart-home MCP
+# server's apply_scene tool resolves these by id; save_scene creates
+# additional transient scenes that don't persist to disk.
+scene: !include scenes.yaml
+
 # Quiet logs except for MQTT (we want visibility while wiring up).
 logger:
   default: warning

@@ -11,7 +11,7 @@ ha-config/home-assistant_v2.db*
 ha-config/secrets.yaml
 ha-config/automations.yaml
 ha-config/scripts.yaml
-ha-config/scenes.yaml
+# scenes.yaml is curated demo content, NOT runtime — checked in.
 ha-config/.HA_VERSION
 ha-config/blueprints/
 ha-config/tts/
