@@ -1,0 +1,710 @@
+"""Smart-home MCP server.
+
+FastMCP over streamable HTTP. Exposes the discovery tools from the
+v0.1 contract (``list_areas``, ``list_devices``, ``get_device_state``);
+control + event tools land in milestones 5 and 8.
+
+Reads ``HA_URL`` and ``HA_TOKEN`` from the environment. The Makefile's
+``run-mcp`` target sources ``.env`` first.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from contextlib import asynccontextmanager
+from typing import Any, Dict, List, Optional
+
+from mcp.server.fastmcp import FastMCP
+
+from .ha_client import HAClient
+
+logging.basicConfig(
+    level=os.environ.get("LOG_LEVEL", "INFO"),
+    format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+)
+log = logging.getLogger("smart_home_mcp")
+
+# Domains we surface as "devices" in the contract. Excludes HA
+# infrastructure entities (sun, zone, weather, conversation, tts,
+# stt, person, todo, ...).
+DEVICE_DOMAINS = {
+    "light",
+    "switch",
+    "lock",
+    "cover",
+    "climate",
+    "sensor",
+    "binary_sensor",
+    "media_player",
+    "vacuum",
+}
+
+# Platforms (integrations) whose entities are HA infrastructure
+# rather than user-controllable devices. The `default_config` bundle
+# pulls these in (sun.sun, sensor.backup_*) and they'd otherwise
+# clutter list_devices output. Add to this set if a future
+# integration leaks more.
+INFRA_PLATFORMS = {
+    "sun",
+    "backup",
+    "weather",
+    "tts",
+    "stt",
+    "conversation",
+    "person",
+    "zone",
+    "home_assistant",
+    "radio_browser",
+    "analytics_insights",
+    "system_log",
+    "shopping_list",
+    "todo",
+    "schedule",
+    "timer",
+    "counter",
+    "input_boolean",
+    "input_button",
+    "input_number",
+    "input_select",
+    "input_text",
+}
+
+# Entity attribute keys that are noisy / not useful to the LLM. We
+# strip them from device payloads. Keep this list small — when in
+# doubt include the attribute, the model can ignore it.
+#
+# `friendly_name` is dropped because we already surface it at the
+# top level. `hs_color` / `xy_color` are dropped because they're
+# redundant with `rgb_color` and just inflate the payload (each
+# tuple is ~6 tokens). Every token we save here lowers Gemma's
+# prompt-processing time on the next agent-loop iteration.
+NOISY_ATTRS = {
+    "supported_features",
+    "editable",
+    "icon",
+    "entity_picture",
+    "assumed_state",
+    "restored",
+    "device_class",  # we keep enough context elsewhere
+    "friendly_name",
+    "hs_color",
+    "xy_color",
+}
+
+HA_URL = os.environ.get("HA_URL", "http://localhost:8123")
+HA_TOKEN = os.environ.get("HA_TOKEN", "")
+MCP_HOST = os.environ.get("MCP_HOST", "127.0.0.1")
+MCP_PORT = int(os.environ.get("MCP_PORT", "8765"))
+
+
+# --------------------------------------------------------------------------- #
+# Singleton HA client                                                         #
+# --------------------------------------------------------------------------- #
+# Lazily connect on first tool call rather than at process start so the
+# MCP server boots even if HA is briefly unavailable. Reconnects on the
+# next call after a drop.
+
+_ha: Optional[HAClient] = None
+_ha_lock = asyncio.Lock()
+
+
+async def _get_ha() -> HAClient:
+    global _ha
+    if _ha is not None and _ha.connected:
+        return _ha
+    async with _ha_lock:
+        if _ha is not None and _ha.connected:
+            return _ha
+        if _ha is not None:
+            await _ha.close()
+        if not HA_TOKEN:
+            raise RuntimeError(
+                "HA_TOKEN env var is empty — run scripts/bootstrap_ha.py"
+            )
+        client = HAClient(HA_URL, HA_TOKEN)
+        await client.connect()
+        _ha = client
+        return _ha
+
+
+# --------------------------------------------------------------------------- #
+# Helpers                                                                     #
+# --------------------------------------------------------------------------- #
+
+
+def _resolve_area(
+    entity_entry: Optional[Dict[str, Any]],
+    devices_by_id: Dict[str, Dict[str, Any]],
+) -> Optional[str]:
+    """Pick the entity's area: explicit area_id wins, else its device's."""
+    if not entity_entry:
+        return None
+    explicit = entity_entry.get("area_id")
+    if explicit:
+        return explicit
+    device_id = entity_entry.get("device_id")
+    if device_id:
+        device = devices_by_id.get(device_id)
+        if device:
+            return device.get("area_id")
+    return None
+
+
+def _derive_protocol(entity_entry: Optional[Dict[str, Any]]) -> str:
+    """Pick a protocol label for the device based on integration."""
+    if not entity_entry:
+        return "unknown"
+    platform = entity_entry.get("platform", "")
+    if platform == "mqtt":
+        return "mqtt"
+    if platform == "matter":
+        return "matter"
+    return platform or "unknown"
+
+
+def _strip_attrs(attrs: Dict[str, Any]) -> Dict[str, Any]:
+    """Drop noisy keys, plus drop null values entirely.
+
+    Off lights carry a pile of null fields (color_mode, brightness,
+    etc.) that bloat the payload without conveying information. The
+    model can infer "off" means no color/brightness from the
+    top-level state field.
+    """
+    return {
+        k: v for k, v in attrs.items()
+        if k not in NOISY_ATTRS and v is not None
+    }
+
+
+def _format_device(
+    state: Dict[str, Any],
+    entities_by_id: Dict[str, Dict[str, Any]],
+    devices_by_id: Dict[str, Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Shape one HA state dict into the contract's device payload."""
+    entity_id = state["entity_id"]
+    domain = entity_id.split(".", 1)[0]
+    entity_entry = entities_by_id.get(entity_id)
+    attrs = state.get("attributes", {}) or {}
+    return {
+        "entity_id": entity_id,
+        "friendly_name": attrs.get("friendly_name", entity_id),
+        "domain": domain,
+        "area": _resolve_area(entity_entry, devices_by_id),
+        "state": state.get("state"),
+        "attributes": _strip_attrs(attrs),
+        "protocol": _derive_protocol(entity_entry),
+    }
+
+
+async def _gather_registries(ha: HAClient) -> tuple[
+    List[Dict[str, Any]],
+    Dict[str, Dict[str, Any]],
+    Dict[str, Dict[str, Any]],
+]:
+    """Concurrent fetch of states + entity + device registries."""
+    states, entities, devices = await asyncio.gather(
+        ha.get_states(),
+        ha.list_entities(),
+        ha.list_devices_registry(),
+    )
+    entities_by_id = {e["entity_id"]: e for e in entities}
+    devices_by_id = {d["id"]: d for d in devices}
+    return states, entities_by_id, devices_by_id
+
+
+# --------------------------------------------------------------------------- #
+# FastMCP app + tools                                                         #
+# --------------------------------------------------------------------------- #
+
+
+@asynccontextmanager
+async def lifespan(_server: FastMCP):
+    """Open the HA connection eagerly on first MCP session.
+
+    FastMCP's streamable-HTTP transport calls this per-session, not
+    per-process. We deliberately do NOT close the HA WS at session
+    end — the next session would have to reconnect, which is wasted
+    work when the same agent reconnects to MCP often. The HA
+    connection lives for the process lifetime; the OS reaps it on
+    shutdown.
+    """
+    try:
+        await _get_ha()
+        log.info("HA WS ready (session-start hook).")
+    except Exception as exc:
+        log.warning(
+            "HA not reachable on session start (%s); will retry on first call.",
+            exc,
+        )
+    yield {}
+
+
+mcp = FastMCP(
+    "smart-home",
+    host=MCP_HOST,
+    port=MCP_PORT,
+    lifespan=lifespan,
+)
+
+
+@mcp.tool()
+async def list_areas() -> Dict[str, Any]:
+    """Return every area (room) defined in the home.
+
+    Call this when the user asks 'what rooms do I have' or you need
+    to disambiguate which room a device is in. Cheap; safe to call
+    eagerly.
+    """
+    ha = await _get_ha()
+    areas = await ha.list_areas()
+    return {
+        "areas": [
+            {"key": a["area_id"], "name": a["name"]}
+            for a in sorted(areas, key=lambda x: x["area_id"])
+        ]
+    }
+
+
+@mcp.tool()
+async def list_devices(
+    area: Optional[str] = None,
+    domain: Optional[str] = None,
+) -> Dict[str, Any]:
+    """List the devices in the home.
+
+    Use this whenever you need to know what exists, what state it's
+    in, or which entity_id corresponds to a friendly name like
+    'kitchen light'. Filter by ``area`` or ``domain`` to keep results
+    focused. Always call this before a control tool if you're unsure
+    of the exact entity_id.
+
+    Areas in this home: ``living_room``, ``kitchen``, ``hallway``,
+    ``bedroom`` (master), ``bedroom_2`` (second bedroom), ``bathroom``.
+
+    IMPORTANT — generic plural requests:
+    When the user says "the bedrooms", "bedroom lights", "all the
+    bedroom lights", "all bedrooms", or similar plural forms, they
+    almost always mean BOTH ``bedroom`` and ``bedroom_2``. For these
+    queries, omit the ``area`` filter (or call this tool twice, once
+    per area) so you find lights in both rooms, then act on them all.
+    Only use a single area filter when the user specifies "the
+    master bedroom" / "the main bedroom" (= ``bedroom``) or
+    "bedroom 2" / "the spare bedroom" / "the kid's room" / "the
+    second bedroom" (= ``bedroom_2``).
+    """
+    ha = await _get_ha()
+    states, entities_by_id, devices_by_id = await _gather_registries(ha)
+
+    out: List[Dict[str, Any]] = []
+    for state in states:
+        entity_id = state.get("entity_id", "")
+        dom = entity_id.split(".", 1)[0]
+        if dom not in DEVICE_DOMAINS:
+            continue
+        if domain and dom != domain:
+            continue
+        entity_entry = entities_by_id.get(entity_id)
+        # Skip HA infrastructure (sun, backup, weather, ...) and
+        # diagnostic/config sub-entities. Real user-facing devices
+        # have entity_category == None and a platform that's a
+        # real integration (mqtt, matter, etc.).
+        if entity_entry is None:
+            continue
+        if entity_entry.get("entity_category"):
+            continue
+        if entity_entry.get("platform") in INFRA_PLATFORMS:
+            continue
+        device = _format_device(state, entities_by_id, devices_by_id)
+        if area and device["area"] != area:
+            continue
+        out.append(device)
+
+    out.sort(key=lambda d: d["entity_id"])
+    return {"devices": out, "count": len(out)}
+
+
+@mcp.tool()
+async def get_device_state(entity_id: str) -> Dict[str, Any]:
+    """Read the current state of a single device.
+
+    Useful after a control action to confirm it took effect, or when
+    the user asks about one specific thing. For multi-device queries
+    use ``list_devices``.
+    """
+    if not entity_id:
+        return {"error": "entity_id is required"}
+    ha = await _get_ha()
+    states, entities_by_id, devices_by_id = await _gather_registries(ha)
+    for state in states:
+        if state.get("entity_id") == entity_id:
+            return _format_device(state, entities_by_id, devices_by_id)
+    return {"error": f"Unknown entity_id: {entity_id}"}
+
+
+# --------------------------------------------------------------------------- #
+# Control tools                                                               #
+# --------------------------------------------------------------------------- #
+# Each control tool calls HA's service registry over WebSocket, waits a
+# short beat for the state to settle (the simulator's command -> state
+# round-trip is usually <30 ms), then reads back the resulting entity
+# state so the caller can self-confirm. Returns the same shape as
+# `get_device_state` on success, or `{"error": "..."}` on failure.
+
+# Settling delay between issuing a service call and reading state.
+# Tuned for the local-MQTT round-trip; bump if real devices appear.
+_CONTROL_SETTLE_MS = 80
+
+
+def _domain(entity_id: str) -> str:
+    return entity_id.split(".", 1)[0] if "." in entity_id else ""
+
+
+async def _post_control_state(ha, entity_id: str) -> Dict[str, Any]:
+    """Re-read the entity after a control action and shape it."""
+    await asyncio.sleep(_CONTROL_SETTLE_MS / 1000.0)
+    states, entities_by_id, devices_by_id = await _gather_registries(ha)
+    for state in states:
+        if state.get("entity_id") == entity_id:
+            return _format_device(state, entities_by_id, devices_by_id)
+    return {"error": f"Entity disappeared after control: {entity_id}"}
+
+
+@mcp.tool()
+async def turn_on(
+    entity_id: str,
+    brightness: Optional[int] = None,
+    rgb_color: Optional[List[int]] = None,
+) -> Dict[str, Any]:
+    """Turn on a single light or switch.
+
+    Scope: ``light.*`` and ``switch.*`` ENTITIES ONLY. For other
+    domains use the matching tool — picking ``turn_on`` for these
+    is a mistake:
+      * Thermostat (heating, cooling, temperature, "warmer",
+        "cooler", "lowest setting") -> ``set_climate``
+      * Locks ("lock", "unlock", "secure the door") -> ``lock`` /
+        ``unlock``
+      * Blinds / curtains / covers ("open the blind", "close the
+        curtains") -> ``set_cover_position``
+      * Vacuum ("start cleaning", "send the robot") ->
+        ``vacuum_control``
+
+    ``entity_id`` MUST be an exact ID such as ``light.kitchen_counter``
+    or ``switch.coffee_machine`` — never a friendly name like
+    "kitchen light". If you are not 100% sure of the entity_id, call
+    ``list_devices`` first and pick the right one. Pass ONE entity
+    per call; for multiple devices, call this tool once per entity.
+
+    For lights, you can optionally set ``brightness`` (0-255) and
+    ``rgb_color`` ([R, G, B], 0-255 each, RGB lights only).
+    Returns the resulting state of the entity.
+    """
+    if not entity_id:
+        return {"error": "entity_id is required"}
+    domain = _domain(entity_id)
+    if domain not in ("light", "switch"):
+        return {
+            "error": (
+                f"turn_on supports only light and switch entities, "
+                f"got {domain!r}"
+            )
+        }
+    ha = await _get_ha()
+
+    service_data: Dict[str, Any] = {"entity_id": entity_id}
+    if domain == "light":
+        if brightness is not None:
+            try:
+                service_data["brightness"] = max(0, min(255, int(brightness)))
+            except (TypeError, ValueError):
+                return {"error": f"brightness must be int 0-255, got {brightness!r}"}
+        if rgb_color is not None:
+            if (
+                not isinstance(rgb_color, (list, tuple))
+                or len(rgb_color) != 3
+                or not all(isinstance(c, (int, float)) for c in rgb_color)
+            ):
+                return {"error": f"rgb_color must be [R, G, B] ints, got {rgb_color!r}"}
+            service_data["rgb_color"] = [
+                max(0, min(255, int(c))) for c in rgb_color
+            ]
+    elif (brightness is not None) or (rgb_color is not None):
+        return {"error": "switches don't support brightness/rgb_color"}
+
+    try:
+        await ha.call_service(domain, "turn_on", service_data=service_data)
+    except RuntimeError as exc:
+        return {"error": f"HA service call failed: {exc}"}
+    return await _post_control_state(ha, entity_id)
+
+
+@mcp.tool()
+async def turn_off(entity_id: str) -> Dict[str, Any]:
+    """Turn off a light or switch.
+
+    ``entity_id`` MUST be an exact ID such as ``light.kitchen_counter``,
+    not a friendly name. If unsure, call ``list_devices`` first.
+
+    Same domain rules as ``turn_on``: locks/blinds/thermostat use
+    their own tools.
+    """
+    if not entity_id:
+        return {"error": "entity_id is required"}
+    domain = _domain(entity_id)
+    if domain not in ("light", "switch"):
+        return {
+            "error": (
+                f"turn_off supports only light and switch entities, "
+                f"got {domain!r}"
+            )
+        }
+    ha = await _get_ha()
+    try:
+        await ha.call_service(
+            domain, "turn_off", service_data={"entity_id": entity_id}
+        )
+    except RuntimeError as exc:
+        return {"error": f"HA service call failed: {exc}"}
+    return await _post_control_state(ha, entity_id)
+
+
+@mcp.tool()
+async def lock(entity_id: str) -> Dict[str, Any]:
+    """Lock a smart lock.
+
+    ``entity_id`` MUST be an exact lock entity ID such as
+    ``lock.front_door``. Use ``list_devices(domain='lock')`` if
+    unsure. Returns the resulting state (``locked`` / ``locking`` /
+    ``jammed``).
+    """
+    if not entity_id:
+        return {"error": "entity_id is required"}
+    if _domain(entity_id) != "lock":
+        return {"error": f"lock requires a lock entity_id, got {entity_id!r}"}
+    ha = await _get_ha()
+    try:
+        await ha.call_service(
+            "lock", "lock", service_data={"entity_id": entity_id},
+        )
+    except RuntimeError as exc:
+        return {"error": f"HA service call failed: {exc}"}
+    return await _post_control_state(ha, entity_id)
+
+
+@mcp.tool()
+async def unlock(entity_id: str) -> Dict[str, Any]:
+    """Unlock a smart lock.
+
+    ``entity_id`` MUST be an exact lock entity ID. Confirm with the
+    user first if the request is ambiguous — unlocking a door is a
+    security-sensitive action.
+    """
+    if not entity_id:
+        return {"error": "entity_id is required"}
+    if _domain(entity_id) != "lock":
+        return {"error": f"unlock requires a lock entity_id, got {entity_id!r}"}
+    ha = await _get_ha()
+    try:
+        await ha.call_service(
+            "lock", "unlock", service_data={"entity_id": entity_id},
+        )
+    except RuntimeError as exc:
+        return {"error": f"HA service call failed: {exc}"}
+    return await _post_control_state(ha, entity_id)
+
+
+@mcp.tool()
+async def set_cover_position(entity_id: str, position: int) -> Dict[str, Any]:
+    """Move a blind / cover to a position from 0 (closed) to 100 (open).
+
+    ``entity_id`` MUST be an exact cover entity ID. Animation takes
+    a few seconds; the returned state may be ``opening`` /
+    ``closing`` until the simulator finishes the move.
+    """
+    if not entity_id:
+        return {"error": "entity_id is required"}
+    if _domain(entity_id) != "cover":
+        return {"error": f"set_cover_position requires a cover entity_id, got {entity_id!r}"}
+    try:
+        pos = max(0, min(100, int(position)))
+    except (TypeError, ValueError):
+        return {"error": f"position must be int 0-100, got {position!r}"}
+    ha = await _get_ha()
+    try:
+        await ha.call_service(
+            "cover", "set_cover_position",
+            service_data={"entity_id": entity_id, "position": pos},
+        )
+    except RuntimeError as exc:
+        return {"error": f"HA service call failed: {exc}"}
+    return await _post_control_state(ha, entity_id)
+
+
+@mcp.tool()
+async def set_climate(
+    entity_id: str,
+    temperature: Optional[float] = None,
+    hvac_mode: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Set the thermostat — temperature (°C) and/or HVAC mode.
+
+    THIS is the right tool for ANY temperature, heating, cooling, or
+    HVAC-related request. Examples that all map here:
+      * "set the temperature to 22"
+      * "make it warmer / cooler / hotter / colder"
+      * "lower the temperature to the lowest setting"
+      * "turn on the heat" / "turn on the AC"
+      * "set the thermostat to auto"
+
+    Do NOT pick ``turn_on`` / ``turn_off`` for thermostat requests —
+    those are for lights and switches only.
+
+    ``entity_id`` is ``climate.home_thermostat`` for this demo.
+    ``hvac_mode`` accepts ``heat`` / ``cool`` / ``auto`` / ``off``.
+    Temperature range supported by this thermostat is 7-35 °C; for
+    "lowest setting" pass ``temperature: 7``, for "highest" pass
+    ``temperature: 35``. At least one of ``temperature`` /
+    ``hvac_mode`` must be provided.
+    """
+    if not entity_id:
+        return {"error": "entity_id is required"}
+    if _domain(entity_id) != "climate":
+        return {"error": f"set_climate requires a climate entity_id, got {entity_id!r}"}
+    if temperature is None and hvac_mode is None:
+        return {"error": "set_climate requires at least one of temperature or hvac_mode"}
+
+    ha = await _get_ha()
+    valid_modes = {"heat", "cool", "auto", "off"}
+
+    try:
+        if hvac_mode is not None:
+            if hvac_mode not in valid_modes:
+                return {"error": f"hvac_mode must be one of {sorted(valid_modes)}, got {hvac_mode!r}"}
+            await ha.call_service(
+                "climate", "set_hvac_mode",
+                service_data={"entity_id": entity_id, "hvac_mode": hvac_mode},
+            )
+        if temperature is not None:
+            try:
+                temp = float(temperature)
+            except (TypeError, ValueError):
+                return {"error": f"temperature must be numeric, got {temperature!r}"}
+            await ha.call_service(
+                "climate", "set_temperature",
+                service_data={"entity_id": entity_id, "temperature": temp},
+            )
+    except RuntimeError as exc:
+        return {"error": f"HA service call failed: {exc}"}
+    return await _post_control_state(ha, entity_id)
+
+
+@mcp.tool()
+async def vacuum_control(
+    entity_id: str,
+    action: str,
+    area: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Control the robot vacuum.
+
+    ``entity_id`` is typically ``vacuum.robot_vacuum``. Actions:
+    ``start``, ``pause``, ``stop``, ``return_to_base``,
+    ``clean_room`` (also requires ``area``, e.g. ``"kitchen"``).
+    The vacuum's current room is reported separately as
+    ``sensor.vacuum_current_room`` because HA's MQTT vacuum
+    integration doesn't surface arbitrary attributes.
+    """
+    if not entity_id:
+        return {"error": "entity_id is required"}
+    if _domain(entity_id) != "vacuum":
+        return {"error": f"vacuum_control requires a vacuum entity_id, got {entity_id!r}"}
+
+    ha = await _get_ha()
+    service_map = {
+        "start": "start",
+        "pause": "pause",
+        "stop": "stop",
+        "return_to_base": "return_to_base",
+        "clean_room": "start",  # the sim cycles all rooms; clean_room == start for now
+    }
+    service = service_map.get(action)
+    if service is None:
+        return {"error": f"unknown action {action!r}, expected one of {sorted(service_map)}"}
+    if action == "clean_room" and not area:
+        return {"error": "clean_room action requires `area` argument"}
+
+    try:
+        await ha.call_service(
+            "vacuum", service, service_data={"entity_id": entity_id},
+        )
+    except RuntimeError as exc:
+        return {"error": f"HA service call failed: {exc}"}
+    return await _post_control_state(ha, entity_id)
+
+
+@mcp.tool()
+async def set_light(
+    entity_id: str,
+    brightness: Optional[int] = None,
+    rgb_color: Optional[List[int]] = None,
+    color_temp_kelvin: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Adjust a light's brightness or color without toggling on/off.
+
+    ``entity_id`` MUST be an exact light ID such as
+    ``light.kitchen_counter``. If unsure, call ``list_devices`` first.
+
+    If the light is off, this turns it on at the new setting. Pick
+    this over ``turn_on`` when the user asks for a change in level
+    or color, not a state change. At least one of ``brightness``,
+    ``rgb_color``, ``color_temp_kelvin`` must be provided.
+    """
+    if not entity_id:
+        return {"error": "entity_id is required"}
+    if _domain(entity_id) != "light":
+        return {"error": f"set_light requires a light entity_id, got {entity_id!r}"}
+    if brightness is None and rgb_color is None and color_temp_kelvin is None:
+        return {"error": "set_light requires at least one of brightness/rgb_color/color_temp_kelvin"}
+
+    ha = await _get_ha()
+
+    service_data: Dict[str, Any] = {"entity_id": entity_id}
+    if brightness is not None:
+        try:
+            service_data["brightness"] = max(0, min(255, int(brightness)))
+        except (TypeError, ValueError):
+            return {"error": f"brightness must be int 0-255, got {brightness!r}"}
+    if rgb_color is not None:
+        if (
+            not isinstance(rgb_color, (list, tuple))
+            or len(rgb_color) != 3
+            or not all(isinstance(c, (int, float)) for c in rgb_color)
+        ):
+            return {"error": f"rgb_color must be [R, G, B] ints, got {rgb_color!r}"}
+        service_data["rgb_color"] = [max(0, min(255, int(c))) for c in rgb_color]
+    if color_temp_kelvin is not None:
+        try:
+            service_data["color_temp_kelvin"] = int(color_temp_kelvin)
+        except (TypeError, ValueError):
+            return {
+                "error": f"color_temp_kelvin must be int, got {color_temp_kelvin!r}"
+            }
+
+    # `light.turn_on` accepts the same payload whether the light is
+    # on or off; HA handles the toggle implicitly when needed.
+    try:
+        await ha.call_service("light", "turn_on", service_data=service_data)
+    except RuntimeError as exc:
+        return {"error": f"HA service call failed: {exc}"}
+    return await _post_control_state(ha, entity_id)
+
+
+def main() -> None:
+    log.info("Starting smart-home MCP server on %s:%s/mcp/", MCP_HOST, MCP_PORT)
+    mcp.run(transport="streamable-http")
+
+
+if __name__ == "__main__":
+    main()
