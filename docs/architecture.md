@@ -266,6 +266,64 @@ is identical.
 
 ---
 
+## 5b. Where HA-native alert rules would fit later
+
+Today the classification of "significant events" — door open vs.
+close, leak detected, lock state changed, smoke alarm — happens in
+Python inside the smart-home MCP server (`events.py:classify()`).
+For the v0.1/v0.2 demo this is fine: ~30 lines of obviously-correct
+filter logic, easy to read, easy to test, no external dependencies.
+
+In a real HA installation the same logic typically lives in
+`automations.yaml` (or the HA UI's Automations editor), not in
+client code. Each automation has a trigger ("any binary_sensor with
+device_class=moisture transitions to on"), optional conditions ("and
+the home is in `away` mode"), and an action: fire a custom HA event
+like `home_alert` with a `kind` payload. External consumers — the
+MCP server, a mobile dashboard, a notification daemon — subscribe
+only to that single event type and never see the noisy
+`state_changed` firehose.
+
+Migration when this becomes the right move:
+
+```
+state_changed firehose                 home_alert custom events
+  |                                       ^
+  v                                       |
+[ events.py:classify ]    -- becomes -->  [ automations.yaml ]
+  |                                       |
+  v                                       v
+[ EventBuffer + SSE ]                   [ EventBuffer + SSE ]
+                                          (same; one-line subscribe
+                                           filter change)
+```
+
+Concretely: each `kind` in `events.py` becomes one HA automation.
+The MCP server's HA WS subscription changes from `event_type:
+state_changed` to `event_type: home_alert`, and `classify()`
+becomes a no-op (the kind comes from the automation's payload).
+Estimated ~1.5–2 hours of work; ~3 automations in YAML and a few
+lines deleted from `events.py`.
+
+When to actually do it:
+
+- **Composite alerts arrive** (intruder = motion + contact_open +
+  no person home; guest arrived = doorbell + camera detected face).
+  These are awkward in Python state-tracking but native to HA's
+  trigger/condition/action model.
+- **User-tunable rules become a feature** (don't alert during
+  10 AM – 5 PM; only alert when away). HA's UI exposes time-of-day
+  conditions; building the same surface in Python is busywork.
+- **A second consumer of the alert stream appears** (mobile app
+  notifications, secondary dashboard). Centralising in HA means
+  one place fires, many places listen.
+
+Until any of those are true, the Python classifier is the simpler
+choice and we keep it. The architecture is deliberately structured
+so the migration is local — no API changes elsewhere.
+
+---
+
 ## 6. Where MCP fits in `home_agent_perf`
 
 Two new files:
