@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from mcp.server.fastmcp import FastMCP
 
+from .events import EventBuffer, classify, format_event
 from .ha_client import HAClient
 
 logging.basicConfig(
@@ -108,6 +109,11 @@ MCP_PORT = int(os.environ.get("MCP_PORT", "8765"))
 
 _ha: Optional[HAClient] = None
 _ha_lock = asyncio.Lock()
+
+# Rolling buffer of significant events (motion excluded). Populated by
+# the HA state_changed subscription set up in lifespan.
+_events = EventBuffer()
+_events_subscribed = False
 
 
 async def _get_ha() -> HAClient:
@@ -220,6 +226,42 @@ async def _gather_registries(ha: HAClient) -> tuple[
 # --------------------------------------------------------------------------- #
 
 
+async def _on_ha_event(msg: Dict[str, Any]) -> None:
+    """HA WS event handler — classifies and buffers significant events.
+
+    DO NOT call back into the HA WS from here (e.g. _gather_registries):
+    the reader loop is single-threaded, so awaiting a fresh WS request
+    deadlocks because the response can only land through the same loop
+    we'd be blocking. Area resolution happens lazily inside
+    list_recent_events when the buffer is read.
+    """
+    event = msg.get("event") or {}
+    if event.get("event_type") != "state_changed":
+        return
+    data = event.get("data") or {}
+    new_state = data.get("new_state")
+    old_state = data.get("old_state")
+    if not new_state:
+        return
+    kind = classify(new_state, old_state)
+    if kind is None:
+        return
+    record = format_event(kind, new_state, old_state, area=None)
+    await _events.add(record)
+
+
+async def _ensure_events_subscribed() -> None:
+    """Idempotent — subscribe to HA state_changed once per process."""
+    global _events_subscribed
+    if _events_subscribed:
+        return
+    ha = await _get_ha()
+    ha.set_event_handler(_on_ha_event)
+    await ha.subscribe_state_changed()
+    _events_subscribed = True
+    log.info("Subscribed to HA state_changed; buffering significant events.")
+
+
 @asynccontextmanager
 async def lifespan(_server: FastMCP):
     """Open the HA connection eagerly on first MCP session.
@@ -233,7 +275,8 @@ async def lifespan(_server: FastMCP):
     """
     try:
         await _get_ha()
-        log.info("HA WS ready (session-start hook).")
+        await _ensure_events_subscribed()
+        log.info("HA WS ready + events subscribed.")
     except Exception as exc:
         log.warning(
             "HA not reachable on session start (%s); will retry on first call.",
@@ -699,6 +742,74 @@ async def set_light(
     except RuntimeError as exc:
         return {"error": f"HA service call failed: {exc}"}
     return await _post_control_state(ha, entity_id)
+
+
+# --------------------------------------------------------------------------- #
+# Event buffer access                                                         #
+# --------------------------------------------------------------------------- #
+
+
+@mcp.tool()
+async def list_recent_events(
+    limit: int = 10,
+    since: Optional[str] = None,
+    kinds: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """List recent significant home events.
+
+    Use this tool when the user asks "what happened", "any activity",
+    "anything new", "did the door open", etc. The buffer holds the
+    most recent transitions on doors, windows, the leak sensor, the
+    smoke detector, locks, and the vacuum (motion sensors are
+    intentionally excluded — they fire too often to be useful as
+    alerts).
+
+    Returns up to ``limit`` events newest-first. Filters:
+    ``since`` (ISO 8601 timestamp; only events after that time) and
+    ``kinds`` (list of: contact_open, contact_close, leak, smoke,
+    lock_changed, vacuum_state).
+
+    Each event has: kind, entity_id, friendly_name, area, state,
+    previous_state, timestamp (ISO 8601 UTC).
+    """
+    # Lazy-subscribe: if HA WS dropped at some point and reconnected,
+    # we may not be subscribed any more. Cheap no-op when already
+    # active.
+    try:
+        await _ensure_events_subscribed()
+    except Exception as exc:
+        return {"error": f"could not subscribe to HA events: {exc}"}
+
+    try:
+        limit_v = max(1, min(50, int(limit)))
+    except (TypeError, ValueError):
+        return {"error": f"limit must be an integer 1-50, got {limit!r}"}
+    valid_kinds = {
+        "contact_open", "contact_close", "leak", "smoke",
+        "lock_changed", "vacuum_state",
+    }
+    if kinds is not None:
+        if not isinstance(kinds, list):
+            return {"error": f"kinds must be a list of strings, got {type(kinds).__name__}"}
+        bad = [k for k in kinds if k not in valid_kinds]
+        if bad:
+            return {"error": f"unknown kind(s) {bad!r}; valid: {sorted(valid_kinds)}"}
+
+    events = await _events.list(limit=limit_v, since=since, kinds=kinds)
+
+    # Resolve area lazily here (we can do WS calls safely from a tool;
+    # the reader-loop deadlock only applies to the event handler).
+    if events:
+        try:
+            ha = await _get_ha()
+            _, entities_by_id, devices_by_id = await _gather_registries(ha)
+            for ev in events:
+                if ev.get("area") is None:
+                    entry = entities_by_id.get(ev.get("entity_id", ""))
+                    ev["area"] = _resolve_area(entry, devices_by_id)
+        except Exception:
+            pass  # area resolution is best-effort
+    return {"events": events, "count": len(events)}
 
 
 def main() -> None:
