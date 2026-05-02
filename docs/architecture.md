@@ -180,7 +180,7 @@ LLM emits tool_call: turn_on  args={entity_id: "light.kitchen_main"}
 └─► tool_loop.py dispatches via registry → mcp_call_handler(args)
     └─► mcp_client.call_tool("turn_on", args)
         └─► JSON-RPC tools/call over streamable HTTP to MCP server
-            └─► smart_home_mcp/server.py: turn_on() handler
+            └─► sandcastle_sim/mcp_server/server.py: turn_on() handler
                 └─► HA WebSocket: services/light/turn_on entity_id=...
                 └─► await state change confirmation
             └─► returns {entity_id, state, attributes, ...}

@@ -18,7 +18,6 @@ import asyncio
 import logging
 import os
 import signal
-from pathlib import Path
 from typing import Dict, List
 
 import aiomqtt
@@ -48,9 +47,9 @@ from .vacuum import Vacuum
 
 # Load .env so HA_URL / HA_TOKEN are available to the control server,
 # and so the user can override MQTT_HOST etc. without setting them on
-# the shell.
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-load_dotenv(_REPO_ROOT / ".env", override=False)
+# the shell. find_dotenv walks up from cwd, so this works whether
+# the user installed sandcastle-sim editable from the repo or via pip.
+load_dotenv(override=False)
 
 log = logging.getLogger(__name__)
 

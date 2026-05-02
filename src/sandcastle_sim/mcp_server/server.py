@@ -28,7 +28,7 @@ logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO"),
     format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
 )
-log = logging.getLogger("smart_home_mcp")
+log = logging.getLogger("sandcastle_sim.mcp_server")
 
 # Domains we surface as "devices" in the contract. Excludes HA
 # infrastructure entities (sun, zone, weather, conversation, tts,

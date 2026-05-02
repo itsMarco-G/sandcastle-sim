@@ -1,207 +1,291 @@
-# Smart Home Demo
+# Sandcastle Sim
 
-A simulated 2-bed-1-bath home that an LLM agent drives in natural
-language, with a live floor-plan that reflects every state change in
-real time. The agent runs in
-[`home_agent_perf`](https://github.com/itsMarco-G/home_agent_perf);
-this repository is everything between the agent and the (simulated)
-hardware: Home Assistant, an MQTT broker, twenty-three simulated
-devices, an MCP server exposing the smart-home tool surface, and the
-floor-plan UI.
-
-The smart-home tool layer is **MCP-native** (Model Context Protocol,
-streamable HTTP). It's the first MCP citizen in `home_agent_perf`,
-which keeps its existing three custom-HTTP backends (workout, robot,
-vision) untouched — so the demo shows two protocols side by side
-inside one agent.
+> **A pip-installable smart-home sandbox for AI agents.**
+> Twenty-three simulated devices, real Home Assistant + MQTT, a
+> sixteen-tool MCP server, real-time event push, a built-in
+> CLI agent — and you can drive it with one command.
 
 ```
-+---------------------+      MCP (streamable HTTP)
-|   home_agent_perf   |  +------> tools/smart_home_mcp  -+
-|     LLM agent       |  |          (FastMCP server)     |
-|                     |  |                               | HA WS
-|                     |  +<-- SSE /events --------+      |
-+---------------------+                           |      v
-                                            +-----+--+   +---------------+
-                                            | Home   |   | Home          |
-                                            | Agent  |   | Assistant     |
-                                            | (push  |   | (Docker)      |
-                                            |  alerts|   +-------+-------+
-                                            |  to UI)|           | MQTT
-                                            +--------+           v
-                                                          +-------------+
-                                                          |  Mosquitto  |
-                                                          |  (Docker)   |
-                                                          +------+------+
-                                                                 ^
-                                                                 |
-                                          +----------------------+-----+
-                                          |  simulator/  (Python)      |
-                                          |  - 23 simulated devices    |
-                                          |  - behaviours (motion,     |
-                                          |    temperature drift,      |
-                                          |    vacuum movement,        |
-                                          |    power-meter sum)        |
-                                          |  - control HTTP server +   |
-                                          |    floor-plan GUI on :8766 |
-                                          +----------------------------+
+pip install sandcastle-sim
+
+sandcastle-sim up           # Mosquitto + Home Assistant (Docker)
+sandcastle-sim bootstrap    # idempotent HA onboarding
+sandcastle-sim mcp &        # MCP server  (port 8765)
+sandcastle-sim sim &        # simulator + GUI (port 8766)
+
+sandcastle-sim "turn off the kitchen counter light"
 ```
 
-## Quick start
+> *"The kitchen counter light is now off."*
 
-You'll need Docker (for Mosquitto + HA), Python 3.10+, and the
-[`home_agent_perf`](https://github.com/itsMarco-G/home_agent_perf)
-agent installed and able to reach Ollama.
+That last command is the dev-friendly path: pip-install the kit,
+run any prompt, see it land. Open `http://localhost:8766` in your
+browser to watch the floor plan react in real time.
+
+Built for **general developers building smart-home AI agents**.
+Runs on your dev machine (Linux, macOS, WSL2) and is tuned for
+**Raspberry Pi 4 (8 GB) / Pi 5** if you want a dedicated home for
+it. Same commands either way.
+
+---
+
+## Two ways to use it
+
+**1. With the built-in CLI agent (one command, Ollama-backed):**
 
 ```bash
-# 1. Bring up Mosquitto + Home Assistant
-make up
-
-# 2. Onboard HA, mint a long-lived token, create areas, set up MQTT
-#    integration (writes .env)
-make bootstrap
-
-# 3. Set up the Python venv and install the simulator + MCP server
-make venv
-
-# 4. Run the MCP server (in one terminal)
-make run-mcp                       # http://127.0.0.1:8765/mcp/
-
-# 5. Run the simulator + floor-plan GUI (in another terminal)
-make run-sim                       # http://127.0.0.1:8766
+sandcastle-sim "set up movie night"
+sandcastle-sim "save the current state as my evening scene"
+sandcastle-sim "what happened in the home recently?"
 ```
 
-Then point the agent at the MCP server. In `home_agent_perf/.env`:
+The built-in agent is intentionally minimal — ~150 lines wrapping
+Ollama's tool-use API around the MCP server. Read it as a reference
+for "how do I wire MCP to my LLM?" — the source is at
+[`src/sandcastle_sim/agent/one_shot.py`](src/sandcastle_sim/agent/one_shot.py).
+For real-world agent work, see option 2 below.
 
+**2. Point your own agent at the MCP server:**
+
+```python
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
+
+async with streamablehttp_client("http://localhost:8765/mcp/") as (r, w, _):
+    async with ClientSession(r, w) as session:
+        await session.initialize()
+        tools = await session.list_tools()  # 16 tools
+        # ... wire to Claude / GPT / Gemma / your own model
 ```
-SMART_HOME_MCP_URL=http://127.0.0.1:8765/mcp/
-```
 
-Restart the agent. It auto-registers all eleven tools alongside its
-existing tool families.
+Full integration guide with code samples for the Anthropic SDK,
+OpenAI SDK, raw streamable-HTTP, and the SSE event stream:
+[`docs/integrating-your-agent.md`](docs/integrating-your-agent.md).
 
-```bash
-make help                          # all targets, one line each
-```
+---
 
-## Components and ports
+## What you get
 
-| Process               | Port  | Where    | Purpose                                                |
-| --------------------- | ----- | -------- | ------------------------------------------------------ |
-| Mosquitto             | 1883  | Docker   | MQTT broker                                            |
-| Home Assistant        | 8123  | Docker   | Entity registry, service registry, WebSocket API       |
-| Smart-home MCP server | 8765  | Native   | 11 control + discovery tools + `/events` SSE push     |
-| Simulator + GUI       | 8766  | Native   | 23 simulated devices, floor-plan UI, demo-trigger API |
-| `home_agent_perf`     | 7000  | Native   | The LLM agent (separate repo)                          |
-
-Mosquitto and HA bind to `127.0.0.1` — LAN-trust default, like the
-rest of the agent's backends.
-
-## Tool surface (v0.1)
-
-Eleven tools the agent can call, plus an event-buffer tool. Full
-contract — descriptions, parameters, return shapes, error conventions
-— lives in [`docs/tool-contract.md`](docs/tool-contract.md).
+### The agent's tool surface (v0.2)
 
 | Category | Tools |
 | --- | --- |
 | Discovery | `list_areas`, `list_devices`, `get_device_state` |
-| Control   | `turn_on`, `turn_off`, `set_light`, `lock`, `unlock`, `set_cover_position`, `set_climate`, `vacuum_control` |
-| Events    | `list_recent_events` |
+| Control | `turn_on`, `turn_off`, `set_light`, `lock`, `unlock`, `set_cover_position`, `set_climate`, `vacuum_control` |
+| Scenes | `apply_scene`, `apply_states`, `save_scene`, `delete_scene` |
+| Events | `list_recent_events` (poll) + `/events` SSE (push) |
 
-Real-time event push (door / window / leak / smoke / lock / vacuum
-state changes) goes through `/events` SSE on the MCP server. The
-agent's chat UI renders these as system bubbles, and Piper TTS
-speaks them when voice mode is on. Motion is intentionally excluded
-from agent-facing alerts — the GUI still renders motion visually.
+Full signatures, return shapes, and error conventions in
+[`docs/tool-contract.md`](docs/tool-contract.md). The contract is
+versioned so you can pin against a known surface.
 
-Media (`media_control`) is reserved but not implemented in v0.1 —
-HA's MQTT integration doesn't support `media_player` natively.
+### Twenty-three simulated devices
+
+Across six rooms (master bedroom, second bedroom, bathroom, hallway,
+kitchen, living room): dimmable + RGB lights, locks, blinds,
+thermostat, motion / contact / leak / smoke sensors, smart plug,
+robot vacuum, power meter. Plus four curated scenes
+(`movie_night`, `cozy_bedroom`, `morning_kitchen`, `goodnight`).
+
+Devices have realistic behaviour: motion fires on schedules,
+temperature drifts toward the thermostat target, the vacuum cycles
+rooms while cleaning, the power meter sums active devices. Enough
+variability to test agent reasoning without making demos
+unreproducible (`BEHAVIOR_SEED` env var pins the random walk).
+
+### Live visual feedback
+
+A single-file architectural floor plan
+([`src/sandcastle_sim/data/gui/index.html`](src/sandcastle_sim/data/gui/index.html))
+renders every device with state-bound visuals: lights glow with
+their brightness and RGB color, locks animate, blinds slide, sensor
+icons pulse on alerts. A side panel shows the last 10 significant
+events as they happen. Devices are clickable for manual demo
+control — the click goes through HA's service registry, the same
+path your agent uses.
+
+### Real-time event push
+
+When a door opens, a leak fires, or a lock changes state, the MCP
+server pushes a `home_event` SSE frame to subscribed consumers
+within ~150 ms. Motion is intentionally excluded from this stream
+to avoid alert fatigue. Full payload shape and consumption code
+samples in `docs/integrating-your-agent.md`.
+
+---
+
+## Hardware
+
+### Dev machine (laptop or desktop)
+The default target. Anything from the last decade with Docker and
+Python 3.10+ runs the full stack comfortably:
+
+- **Linux**: native Docker, native Python — fastest path
+- **macOS** (Intel or Apple Silicon): Docker Desktop runs HA + MQTT,
+  native Python runs the simulator + MCP server
+- **Windows**: WSL2 with Docker Desktop's WSL integration
+- **Memory budget**: Mosquitto + HA + simulator + MCP server is
+  ~750 MB resident. Add ~3.5 GB for a local LLM (Ollama).
+- **Cloud agents** (Claude API, OpenAI, anything that speaks MCP)
+  sidestep the LLM cost — point your existing agent at this kit's
+  MCP URL and you're done.
+
+### Raspberry Pi 5 (8 GB)
+A nice second home for it. Everything runs natively:
+
+- Docker Desktop or `docker.io` from apt (~150 MB working set)
+- Mosquitto + HA Core: ~600 MB RAM combined
+- Simulator + MCP server: ~150 MB
+- Optional Ollama with a 4B model (~3.5 GB) for fully-local agents
+- **Total**: ~5 GB on a fully-local 8 GB Pi 5, leaving headroom
+
+Tested on Raspberry Pi OS Bookworm 64-bit.
+
+### Raspberry Pi 4 (8 GB)
+Workable. Use a smaller model (Gemma 2B, Qwen 1.5B) if running the
+LLM locally — Pi 4's CPU is the bottleneck for token throughput.
+Cloud agents (Claude API, OpenAI) sidestep this entirely.
+
+### Raspberry Pi 4 (4 GB)
+Tight but usable for non-local agents. Skip local LLMs; point a
+cloud agent at this kit instead.
+
+---
+
+## Pi-specific notes
+
+- **Headless setup** is the default. The floor-plan GUI is in your
+  browser, not on the Pi — point any laptop's browser at the Pi's
+  IP. Replace `localhost` with the Pi's address everywhere.
+- **SSD / USB boot recommended.** The HA + MQTT containers do
+  ~50 MB/h of writes. microSD will work but expect to replace the
+  card every couple of years if you leave it running 24/7.
+- **Ollama on Pi** runs natively. Install with the standard `curl`
+  script; it auto-detects ARM64. Pull a small model first
+  (`ollama pull gemma3:2b`) before reaching for the larger ones.
+- **Set the model** via env var so the bare CLI invocation picks it up:
+  `export SANDCASTLE_MODEL=gemma3:2b`.
+
+---
+
+## CLI reference
+
+```
+sandcastle-sim "<prompt>"           # bare invocation = run a prompt
+sandcastle-sim agent "<prompt>"     # explicit agent subcommand
+
+sandcastle-sim up                   # docker compose up -d
+sandcastle-sim down                 # docker compose down
+sandcastle-sim bootstrap            # idempotent HA onboarding
+sandcastle-sim sim                  # simulator + GUI (foreground)
+sandcastle-sim mcp                  # MCP server (foreground)
+sandcastle-sim status               # what's running on the demo's ports
+
+sandcastle-sim --help               # everything
+```
+
+Agent subcommand options:
+
+```
+--mcp-url URL          MCP server (default: http://localhost:8765/mcp/)
+--ollama-base-url URL  Ollama OpenAI-compat endpoint (default: localhost:11434/v1)
+--model NAME           model id (default: gemma3:4b; or SANDCASTLE_MODEL env var)
+--max-iterations N     LLM iteration ceiling (default: 6)
+-q, --quiet            don't print the live tool-call trace
+-v, --verbose          print iteration / tool count after the response
+```
+
+---
 
 ## Try these prompts
 
-Open the chat UI (`http://127.0.0.1:7000`) and the floor plan
-(`http://127.0.0.1:8766`) side by side, then try:
+With the kit running and Ollama serving a tool-use model:
 
-- *"What devices do I have in the kitchen?"*
-- *"Turn on the kitchen counter light."*
-- *"Set every light in the living room to a warm yellow at 70%."*
-- *"Make the bedroom mood light a deep red."*
-- *"Set the temperature to the lowest setting."*
-- *"Open the living room blind halfway."*
-- *"Unlock the front door."*
-- *"Start the vacuum."*
-- Click the kitchen leak sensor on the floor plan, then ask: *"What just happened?"*
+```bash
+sandcastle-sim "what devices do I have in the kitchen?"
+sandcastle-sim "turn on the kitchen counter light"
+sandcastle-sim "set every light in the living room to a warm yellow at 70%"
+sandcastle-sim "make the bedroom mood light a deep red"
+sandcastle-sim "set the temperature to the lowest setting"
+sandcastle-sim "open the living room blind halfway"
+sandcastle-sim "unlock the front door"
+sandcastle-sim "set up movie night"
+sandcastle-sim "set the kitchen for cooking — counter light bright and the coffee machine on"
+sandcastle-sim "save the current state as my evening scene"
+sandcastle-sim "what happened in the home recently?"
+```
 
 You can also drive any device by clicking it on the floor plan —
-the click goes through HA's service registry, the same path the
+the click goes through HA's service registry, the same path your
 agent uses.
+
+---
 
 ## Repo layout
 
 ```
-smart-home-demo/
-├── README.md
-├── Makefile                       # up/down/wait-ha/bootstrap/run-mcp/run-sim/...
-├── docker-compose.yml             # mosquitto + HA
+sandcastle-sim/
+├── pyproject.toml                          ← top-level package
+├── README.md                               ← this file
+├── AGENTS.md                               ← orientation for coding assistants
+├── Makefile                                ← convenience targets (delegate to CLI)
+├── docker-compose.yml                      ← Mosquitto + HA
 ├── docs/
-│   ├── architecture.md            # system design, layering principles
-│   ├── tool-contract.md           # canonical MCP tool surface (v0.1)
-│   └── adding-matter.md           # runbook for adding a real Matter device
-├── ha-config/                     # HA bootstrap config (only configuration.yaml is checked in)
+│   ├── architecture.md                     ← system design, layering principles
+│   ├── tool-contract.md                    ← canonical MCP tool surface (v0.2)
+│   ├── integrating-your-agent.md           ← code samples for any MCP client
+│   ├── extending-the-simulator.md          ← add devices / scenes / tools
+│   └── adding-matter.md                    ← swap in a real Matter device
+├── ha-config/                              ← HA bootstrap + curated scenes
 ├── mosquitto/config/mosquitto.conf
-├── scripts/
-│   ├── bootstrap_ha.py            # idempotent HA onboarding (areas, MQTT integration, LLT)
-│   ├── normalize_entity_ids.py    # defensive: forces entity_ids to contract slugs
-│   ├── smoketest_mcp.py           # MCP discovery tools end-to-end
-│   ├── test_light_control.py      # milestone-4 acceptance: light round-trip
-│   └── test_milestone7.py         # milestone-7 acceptance: control + behaviours
-├── simulator/                     # MQTT device simulator + control HTTP server + GUI host
-│   └── src/smart_home_simulator/
-│       ├── topology.py            # 23-device source of truth
-│       ├── behaviors.py           # motion, temp drift, vacuum movement, power sum
-│       ├── control.py             # aiohttp: serves the GUI + /api/demo/trigger
-│       └── {lights,switches,locks,covers,climate,sensors,vacuum,...}.py
-├── tools/smart_home_mcp/          # FastMCP server
-│   └── src/smart_home_mcp/
-│       ├── server.py              # 11 tools + /events SSE
-│       ├── ha_client.py           # async HA WebSocket client
-│       └── events.py              # significant-event classifier + buffer
-└── gui/index.html                 # single-file architectural floor plan
+├── src/sandcastle_sim/
+│   ├── cli.py                              ← entry point for `sandcastle-sim`
+│   ├── agent/                              ← built-in Ollama+MCP one-shot agent
+│   ├── simulator/                          ← MQTT device simulator + behaviours
+│   ├── mcp_server/                         ← FastMCP server + SSE event push
+│   └── data/
+│       ├── gui/index.html                  ← floor plan
+│       └── seeds/                          ← config seeds for pip-installed users
+└── scripts/
+    ├── bootstrap_ha.py                     ← idempotent HA onboarding
+    ├── normalize_entity_ids.py             ← defensive entity-id cleanup
+    ├── smoketest_mcp.py                    ← MCP discovery test
+    ├── test_light_control.py               ← acceptance: light round-trip
+    └── test_milestone7.py                  ← acceptance: control + behaviours
 ```
 
-## Read first
+---
 
-- [`docs/architecture.md`](docs/architecture.md) — what runs where,
-  why, and how it extends to Matter and beyond
-- [`docs/tool-contract.md`](docs/tool-contract.md) — the canonical
-  MCP tool surface (entity ID format, eleven tools, notification
-  shapes, error conventions)
-- [`docs/adding-matter.md`](docs/adding-matter.md) — runbook for
-  swapping in a real Matter device
+## Read more
+
+- [`AGENTS.md`](AGENTS.md) — orientation for coding assistants
+- [`docs/architecture.md`](docs/architecture.md) — what runs where, why, how it extends
+- [`docs/tool-contract.md`](docs/tool-contract.md) — canonical MCP tool surface
+- [`docs/integrating-your-agent.md`](docs/integrating-your-agent.md) — connect any MCP-speaking agent
+- [`docs/extending-the-simulator.md`](docs/extending-the-simulator.md) — add devices, tools, scenes
+- [`docs/adding-matter.md`](docs/adding-matter.md) — swap in real Matter hardware
+
+---
 
 ## Status
 
-| Milestone | What | State |
-| --- | --- | --- |
-| 1 | `home_agent_perf` audit + tool-contract design | Done |
-| 2 | Architecture doc + canonical contract | Done |
-| 3 | Mosquitto + HA running, MCP server + discovery tools | Done |
-| 4 | Simulator publishing 23 devices, light control E2E | Done |
-| 5 | Agent drives lights via natural language | Done |
-| 6 | Floor-plan GUI (light glow, every device interactable) | Done |
-| 7 | Behaviours + remaining control tools | Done |
-| 8 | `list_recent_events` + real-time event push (SSE) | Done |
-| — | `media_player` / `media_control` | Deferred (HA limitation) |
-| — | Matter device commissioning runbook | See `adding-matter.md` |
-
-## Troubleshooting
-
-| Symptom | Try |
+| Feature | State |
 | --- | --- |
-| `make up` succeeds but HA is unreachable | `make wait-ha` (HA's first boot is slow) |
-| HA's onboarding wizard appears in the browser | `make bootstrap` already ran the wizard via API; ignore the UI prompt |
-| Entity IDs in HA have suffixes you didn't write | `make normalize-entities` (defensive cleanup if HA's registry held stale entries) |
-| Simulator entities don't show in HA | Check `make logs` for `Invalid config` lines from MQTT discovery |
-| Agent boots but doesn't see smart-home tools | Check `SMART_HOME_MCP_URL` is set; the agent retries on every chat turn so wait one prompt |
-| Reset everything | `make clean-ha && make down && make up && make bootstrap && make run-mcp && make run-sim` |
+| `pip install sandcastle-sim` | v0.3 |
+| MCP tool surface (control + scenes + events) | v0.2, stable |
+| 23 simulated devices + behaviours | stable |
+| Floor-plan GUI | stable |
+| Real-time event push (`/events` SSE) | stable |
+| Built-in CLI agent (Ollama + MCP) | v0.3 |
+| Topology as YAML config | planned (v0.4) |
+| Built-in agent testing harness | planned (v0.4) |
+| Multiple home presets | planned (v0.4) |
+| Matter integration (real hardware) | runbook in `docs/adding-matter.md` |
+| `media_player` (speaker control) | reserved name, not implemented |
+
+---
+
+## License
+
+MIT. Hack it. If you build something interesting on top, open an
+issue or PR with what you wish was different.

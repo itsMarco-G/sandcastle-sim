@@ -1,7 +1,7 @@
 # Smart Home — MCP Tool Contract (v0.2)
 
 This is the **canonical contract** for the smart-home tool surface.
-The MCP server in `tools/smart_home_mcp/` implements it; the agent
+The MCP server in `src/sandcastle_sim/mcp_server/` implements it; the agent
 consumes it via MCP `tools/list` + `tools/call` over streamable HTTP.
 
 If a tool name, parameter, or return field changes, **this document

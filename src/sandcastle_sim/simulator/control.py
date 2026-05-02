@@ -36,11 +36,10 @@ from .sensors import BinarySensor
 
 log = logging.getLogger(__name__)
 
-# Path to the GUI folder (gui/index.html etc.).
-# /home/.../smart_home_demo/simulator/src/smart_home_simulator/control.py
-# -> walk up three parents to reach the repo root, then `gui/`.
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-GUI_DIR = _REPO_ROOT / "gui"
+# Path to the GUI folder. Lives inside the package as data so it
+# travels with `pip install sandcastle-sim`.
+# .../sandcastle_sim/simulator/control.py -> .../sandcastle_sim/data/gui/
+GUI_DIR = Path(__file__).resolve().parent.parent / "data" / "gui"
 
 DEFAULT_HOST = os.environ.get("CONTROL_HOST", "127.0.0.1")
 DEFAULT_PORT = int(os.environ.get("CONTROL_PORT", "8766"))

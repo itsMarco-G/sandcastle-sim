@@ -17,11 +17,10 @@ import time
 
 import httpx
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(REPO_ROOT, "tools", "smart_home_mcp", "src"))
-
-from mcp import ClientSession  # noqa: E402
-from mcp.client.streamable_http import streamablehttp_client  # noqa: E402
+# `mcp` is available wherever sandcastle-sim is installed (or via the
+# venv's editable install).
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
 
 MCP_URL = os.environ.get("MCP_URL", "http://localhost:8765/mcp/")
 HA_URL = os.environ.get("HA_URL", "http://localhost:8123")
