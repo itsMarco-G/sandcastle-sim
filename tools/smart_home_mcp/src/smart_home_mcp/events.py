@@ -94,11 +94,36 @@ def format_event(
 
 
 class EventBuffer:
-    """Thread-safe (asyncio-safe) rolling buffer of recent significant events."""
+    """Thread-safe (asyncio-safe) rolling buffer of recent significant events.
+
+    Also acts as a pub-sub: subscribers register an asyncio.Queue and
+    receive every event added to the buffer. Used by the SSE endpoint
+    on the MCP server to push events to consumers (the home_agent's
+    smart-home registrar) in real time, no polling.
+    """
 
     def __init__(self, maxlen: int = DEFAULT_MAX_EVENTS) -> None:
         self._buffer: Deque[Dict[str, Any]] = deque(maxlen=maxlen)
         self._lock = asyncio.Lock()
+        self._subscribers: List[asyncio.Queue] = []
+
+    def subscribe(self) -> asyncio.Queue:
+        """Register a new subscriber queue and return it.
+
+        Caller is responsible for draining the queue and calling
+        ``unsubscribe`` when done. A bounded queue would back up the
+        producer if a consumer is slow; for the demo we use unbounded
+        (events are sparse and small).
+        """
+        q: asyncio.Queue = asyncio.Queue()
+        self._subscribers.append(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue) -> None:
+        try:
+            self._subscribers.remove(q)
+        except ValueError:
+            pass
 
     async def add(self, event: Dict[str, Any]) -> None:
         async with self._lock:
@@ -108,6 +133,14 @@ class EventBuffer:
             event["kind"], event["entity_id"], event["state"],
             event.get("previous_state"),
         )
+        # Fan-out to live subscribers. put_nowait is safe because the
+        # queues are unbounded; if we ever switch to bounded queues
+        # we'd need to handle Full here.
+        for q in list(self._subscribers):
+            try:
+                q.put_nowait(event)
+            except Exception:
+                log.exception("event subscriber push failed; dropping")
 
     async def list(
         self,

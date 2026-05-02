@@ -11,12 +11,15 @@ Reads ``HA_URL`` and ``HA_TOKEN`` from the environment. The Makefile's
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 from mcp.server.fastmcp import FastMCP
+from starlette.requests import Request
+from starlette.responses import StreamingResponse
 
 from .events import EventBuffer, classify, format_event
 from .ha_client import HAClient
@@ -810,6 +813,68 @@ async def list_recent_events(
         except Exception:
             pass  # area resolution is best-effort
     return {"events": events, "count": len(events)}
+
+
+# --------------------------------------------------------------------------- #
+# SSE events endpoint                                                         #
+# --------------------------------------------------------------------------- #
+# Sits next to /mcp on the same FastMCP server. Consumers (home_agent)
+# subscribe and receive every significant event in real time. The
+# protocol is plain SSE, not MCP — MCP's notification-broadcast
+# plumbing is awkward to fan out across sessions, and this is a pure
+# server-push channel anyway. Events are JSON, one per "data:" line.
+
+
+@mcp.custom_route("/events", methods=["GET"])
+async def events_sse(_request: Request) -> StreamingResponse:
+    """Server-Sent Events stream of significant home events.
+
+    Each frame is a single SSE event of type ``home_event`` carrying
+    the same payload shape as ``list_recent_events`` returns. We
+    ensure the HA subscription is engaged before opening the stream
+    so consumers don't miss events that fire during the connection
+    handshake.
+    """
+    try:
+        await _ensure_events_subscribed()
+    except Exception as exc:
+        log.warning("events SSE: HA subscribe failed (%s); streaming anyway", exc)
+
+    queue = _events.subscribe()
+    log.info("SSE /events: client connected (subscribers=%d)", len(_events._subscribers))
+
+    async def stream() -> AsyncIterator[bytes]:
+        try:
+            # Send a hello so the client knows the stream is alive
+            # even before any home event fires.
+            yield b"event: hello\ndata: {}\n\n"
+            while True:
+                # Race the next event against a 20s heartbeat so
+                # intermediate proxies / clients don't time out an
+                # idle stream.
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    payload = json.dumps(event).encode("utf-8")
+                    yield b"event: home_event\ndata: " + payload + b"\n\n"
+                except asyncio.TimeoutError:
+                    yield b": keepalive\n\n"
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("SSE /events stream error")
+        finally:
+            _events.unsubscribe(queue)
+            log.info("SSE /events: client disconnected (subscribers=%d)", len(_events._subscribers))
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",  # disable nginx buffering if proxied
+            "Connection": "keep-alive",
+        },
+    )
 
 
 def main() -> None:
