@@ -29,3 +29,6 @@ dist/
 # Mosquitto runtime
 mosquitto/data/
 mosquitto/log/
+
+# CLI runtime state (PID files + log files for sim and MCP)
+.sandcastle/

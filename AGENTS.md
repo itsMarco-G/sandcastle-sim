@@ -168,17 +168,34 @@ clearly stated reason.
 
 ## Running the stack
 
+The headline command bundles everything:
+
 ```bash
-sandcastle-sim up                # Mosquitto + HA in Docker
-sandcastle-sim bootstrap         # idempotent HA onboarding
-sandcastle-sim mcp               # MCP server (foreground, terminal A)
-sandcastle-sim sim               # simulator + GUI (foreground, terminal B)
+sandcastle-sim start             # docker stack + bootstrap + sim + MCP, all in one
+# Open http://localhost:8766
 sandcastle-sim "your prompt"     # one-shot Ollama+MCP agent
-sandcastle-sim status            # port reachability check
+sandcastle-sim stop              # gracefully tears down everything
+sandcastle-sim status            # port reachability + background PIDs
+sandcastle-sim logs sim          # tail simulator log; also: mcp / ha / mosquitto / all
+```
+
+For component-level control during development:
+
+```bash
+sandcastle-sim up                # Mosquitto + HA only
+sandcastle-sim bootstrap         # idempotent HA onboarding
+sandcastle-sim mcp               # MCP server (foreground)
+sandcastle-sim sim               # simulator + GUI (foreground)
+sandcastle-sim down              # docker compose down only
 ```
 
 GUI: `http://localhost:8766`. MCP: `http://localhost:8765/mcp/`.
 SSE event push: `http://localhost:8765/events`.
+
+Background processes (sim, MCP) drop PID files and log files
+under `<workdir>/.sandcastle/`. `start` and `stop` use these to
+detect already-running components and to deliver SIGTERM. The
+runtime helpers live in `src/sandcastle_sim/runtime.py`.
 
 `sandcastle-sim --help` lists every subcommand. `make help` does
 the same thing for the legacy convenience targets.

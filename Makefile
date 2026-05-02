@@ -17,26 +17,29 @@ VENV := .venv
 PY := $(VENV)/bin/python
 SANDCASTLE := $(VENV)/bin/sandcastle-sim
 
-.PHONY: help up down restart logs ps wait-ha bootstrap seed-light \
+.PHONY: help up down start stop restart logs ps wait-ha bootstrap seed-light \
         venv install run-mcp run-sim wipe-sim normalize-entities \
         test-light test-mcp clean-ha status agent
 
 help:
 	@echo "Sandcastle Sim — make targets:"
 	@echo ""
-	@echo "  Quickstart (run these in order):"
+	@echo "  Headline:"
 	@echo "    make venv               Create .venv and install sandcastle-sim editable"
-	@echo "    make up                 Start Mosquitto + HA"
-	@echo "    make wait-ha            Block until HA's HTTP API is responsive"
-	@echo "    make bootstrap          Onboard HA + create long-lived token (writes .env)"
-	@echo "    make run-mcp            MCP server (foreground; terminal A)"
-	@echo "    make run-sim            Simulator + GUI (foreground; terminal B)"
+	@echo "    make start              Bring everything up (Mosquitto + HA + sim + MCP)"
+	@echo "    make stop               Gracefully tear everything down"
+	@echo "    make status             Show what's running"
 	@echo ""
-	@echo "  Day-to-day:"
-	@echo "    make status             Show which Sandcastle ports are reachable"
+	@echo "  Drive it with the agent:"
 	@echo "    make agent CMD='turn off the kitchen light'"
-	@echo "                            Run a prompt through the built-in Ollama agent"
-	@echo "    make down               Stop the Docker stack"
+	@echo ""
+	@echo "  Component-level (manual control):"
+	@echo "    make up                 Start Mosquitto + HA only"
+	@echo "    make wait-ha            Block until HA's HTTP API is responsive"
+	@echo "    make bootstrap          Onboard HA (writes .env)"
+	@echo "    make run-mcp            MCP server (foreground)"
+	@echo "    make run-sim            Simulator + GUI (foreground)"
+	@echo "    make down               Stop the Docker stack only"
 	@echo "    make logs               Tail container logs"
 	@echo ""
 	@echo "  Maintenance:"
@@ -47,6 +50,12 @@ help:
 	@echo "    make clean-ha           WIPE HA config (use when onboarding state is bad)"
 	@echo ""
 	@echo "  Or use the CLI directly:  sandcastle-sim --help"
+
+start:
+	$(SANDCASTLE) start
+
+stop:
+	$(SANDCASTLE) stop
 
 # --- Quickstart targets (delegate to the CLI where possible) ---
 
