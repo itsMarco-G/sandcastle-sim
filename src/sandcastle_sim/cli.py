@@ -1727,6 +1727,12 @@ def build_parser() -> argparse.ArgumentParser:
     _add_agent_args(p_eval)
     p_eval.set_defaults(func=cmd_eval)
 
+    # Prod profile: connect sandcastle-sim to a real Home Assistant.
+    # The full subtree lives under sandcastle_sim.prod.cli to keep this
+    # file focused on the staging surface — see docs/prod-profile-design.md.
+    from .prod import cli as prod_cli
+    prod_cli.register(sub)
+
     return parser
 
 
@@ -1752,6 +1758,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "start", "stop", "logs",
         "up", "down", "bootstrap", "reset", "sim", "mcp", "status", "agent", "chat",
         "eval", "floorplan",
+        "prod",
     }
     if argv and not argv[0].startswith("-") and argv[0] not in known_cmds:
         argv = ["agent", *argv]
