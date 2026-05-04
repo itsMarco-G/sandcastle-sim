@@ -30,10 +30,11 @@ End state: a `~/.sandcastle/<your-label>/` directory holding your token
 (chmod 600), a default-deny allowlist, and a verified read/write path
 to one specific device of your choosing.
 
-**Estimated time:** 2–3 hours of actual hands-on work, plus shipping if
-you order hardware.
-**Estimated cost:** £100 one-off if you're starting from scratch, or
-£0 if you're willing to repurpose an old machine and use a virtual entity.
+**Estimated time:** 1.5–2 hours of actual hands-on work, plus shipping
+if you order an HA host.
+**Estimated cost:** £100 one-off for the HA host, or £0 if you have a
+machine to repurpose. **No smart-device purchases required** — the
+default Phase 2 path uses HA's built-in virtual entities.
 
 ---
 
@@ -54,23 +55,16 @@ you order hardware.
 > lid closes. This is fine for testing but unsuitable as a permanent
 > home — eventually move to dedicated hardware.
 
-### One device to verify against
+### Devices to verify against
 
-The wizard's first-run verification needs at least one safe entity in HA.
-Easiest options, cheapest first:
+The wizard's first-run verification needs at least one safe entity in
+HA. **The recommended default path uses zero hardware** — HA's built-in
+virtual entities are enough to prove the entire stack works. Step-by-step
+instructions are in [Phase 2](#phase-2-add-virtual-devices-default).
 
-1. **An `input_boolean` virtual entity** (free). You create this through
-   HA's UI; it appears as a togglable switch with no real hardware
-   behind it. The wizard will use it for a *read-only* round-trip
-   (token + REST + WebSocket all proven, but no toggle).
-2. **A single smart bulb** (~£10–£15). A TP-Link Tapo L530E or a Wiz
-   bulb plugged into any lamp. Both are auto-discovered by HA's Tapo
-   and Wiz integrations and appear as `light.*` entities — that lets
-   the wizard do a *full read/write/revert* round-trip, which is the
-   stronger verification.
-
-Buy the bulb if you can. Visually seeing your light flick on then off
-under agent control is a great "yes, this works" moment.
+If you'd rather buy a smart bulb to *see* the agent toggling something
+in the real world, that path is documented as the [hardware option](#option-c--add-real-hardware-optional-1015)
+at the end of Phase 2.
 
 ### A network
 
@@ -131,45 +125,126 @@ stuck later.
 
 ---
 
-## Phase 2: Add at least one device
+## Phase 2: Add virtual devices (default)
 
-The wizard refuses to complete onboarding without something to verify
-against. Pick one of these.
+The wizard refuses to complete onboarding without at least one safe
+entity in HA. **The default path uses HA's built-in virtual entities
+and requires no purchases.**
 
-### Option A — A real smart bulb (recommended)
+Three options, in increasing friction. Stop at whichever level you're
+comfortable with — every level is enough for the wizard to verify.
 
-1. Plug the bulb into a lamp, power on, and put it in pairing mode per
-   its instructions (usually: turn on, turn off, on, off, on — until
-   it pulses).
-2. In HA: **Settings → Devices & Services → Add Integration**.
-3. Search for "Tapo" (or "Wiz", or whatever brand you bought).
-4. Follow the integration's pairing flow. You'll typically log into
-   the brand's cloud account once, after which HA finds your bulb
-   automatically.
-5. Verify: under **Devices & Services**, your bulb appears as a
-   `light.*` entity. Note the entity ID — something like
-   `light.living_room_lamp`. You can rename it under the device
-   settings if you want.
+### Option A — Virtual entities via HA Helpers (default, ~5 minutes)
+
+Goal: a small "house" of toggleable entities so the agent has things
+to route commands at. Zero yaml editing, all done through HA's UI.
+
+In HA, go to **Settings → Devices & Services → Helpers tab**. Click
+**Create Helper** and choose **Toggle** for each of the following.
+Use these names exactly so the wizard's verification picks something
+sensible and the allowlist examples in this doc match your install:
+
+| Helper name           | Entity ID it creates              |
+|-----------------------|-----------------------------------|
+| `Kitchen lights`      | `input_boolean.kitchen_lights`    |
+| `Living room lights`  | `input_boolean.living_room_lights`|
+| `Bedroom lights`      | `input_boolean.bedroom_lights`    |
+| `Hall lights`         | `input_boolean.hall_lights`       |
+| `Away mode`           | `input_boolean.away_mode`         |
+
+That's enough. Five entities, all togglable, none of them real, none
+of them dangerous. The wizard will pick one of them for a read-only
+verification round-trip — proving your token, the REST API, and the
+WebSocket all work, without touching any physical hardware.
+
+> [!NOTE]
+> "Read-only verification" sounds weaker than it is. It proves every
+> security-critical part of the connection: token authenticates, REST
+> reads succeed, WebSocket subscribes. The only thing it doesn't prove
+> is that you can *see* a state change happen in the real world — and
+> for a virtual entity, there's nothing physical to see anyway. If you
+> later want a "watch the agent toggle something visible" demo, see
+> Option B or Option C below.
+
+When you're done, jump to [Phase 3](#phase-3-create-an-access-token).
+
+### Option B — Add a virtual *light* (one yaml edit, ~10 minutes)
+
+If you want the wizard to do a *full* round-trip (read state → toggle
+→ wait for confirmation → revert), you need at least one entity whose
+domain is `light.*`. HA Helpers don't create lights through the UI;
+you need a one-time `configuration.yaml` edit.
+
+1. In HA, install the **File Editor** add-on (Settings → Add-ons →
+   Add-on Store → File Editor → Install → Start). Open it.
+2. Open `configuration.yaml`.
+3. Append the following block at the end:
+
+   ```yaml
+   light:
+     - platform: template
+       lights:
+         virtual_kitchen:
+           friendly_name: "Virtual Kitchen Light"
+           value_template: "{{ states('input_boolean.kitchen_lights') }}"
+           turn_on:
+             service: input_boolean.turn_on
+             target:
+               entity_id: input_boolean.kitchen_lights
+           turn_off:
+             service: input_boolean.turn_off
+             target:
+               entity_id: input_boolean.kitchen_lights
+   ```
+
+4. Save. **Settings → Developer Tools → YAML tab → Check Configuration**.
+   If it says "Valid", click **Restart** (or restart HA from
+   Settings → System → Restart).
+5. After HA comes back, you have a new entity:
+   `light.virtual_kitchen`. It's wired to `input_boolean.kitchen_lights`
+   from Option A — toggling either one toggles the other. The wizard
+   will pick this for full round-trip verification.
+
+You can repeat the block for `living_room`, `bedroom`, etc. once you
+have it working for one.
 
 > [!TIP]
+> If `Check Configuration` complains, the indentation of the yaml
+> block is the usual culprit. Each level is two spaces; mixing tabs
+> and spaces is the most common gotcha.
+
+### Option C — Add real hardware (optional, £10–£15)
+
+If you want to *see* the agent toggle a real bulb in your house — a
+genuinely satisfying first-run moment — pick up one of these:
+
+- TP-Link Tapo L530E (~£10–£12)
+- Wiz A60 colour bulb (~£12–£15)
+
+Both are Wi-Fi, both are auto-discovered by HA's first-party
+integrations, and both appear as `light.*` after pairing. Steps:
+
+1. Plug the bulb into a lamp, power on, and put it in pairing mode
+   per its instructions (usually: turn on, off, on, off, on — until
+   it pulses).
+2. In HA: **Settings → Devices & Services → Add Integration**.
+3. Search for "Tapo" or "Wiz". Follow the integration's pairing flow.
+   You'll typically log into the brand's cloud account once, after
+   which HA finds your bulb automatically.
+4. Note the entity ID under **Devices & Services** — something like
+   `light.living_room_lamp`. Rename it in HA if you want.
+
+The wizard will pick this for full round-trip verification (toggle on,
+revert off) — same code path as Option B, but with a physical light
+flicking in front of you.
+
+> [!WARNING]
 > Avoid bulbs whose entity_id or friendly name contains the words
 > "heater", "oven", "kettle", "iron", "fireplace", "radiator", etc.
 > sandcastle-sim's Tier-1 forbidden check will refuse to control them
 > regardless of allowlist — this is intentional fire safety, see
 > `docs/security.md` §5.1. A `light.kettle_corner` lamp **will be
 > refused** until renamed.
-
-### Option B — A virtual `input_boolean` (free)
-
-1. In HA: **Settings → Devices & Services → Helpers tab → Create Helper**.
-2. Choose **Toggle** (which creates an `input_boolean`).
-3. Name it something like "Sandcastle Test". The entity_id becomes
-   `input_boolean.sandcastle_test`.
-4. Done — it shows up as a togglable switch in HA's UI.
-
-This is enough for the wizard's read-only verification (proves token,
-REST, and WebSocket all work). The wizard won't toggle it — it only
-toggles `light.*` entities for round-trip verification.
 
 ---
 
@@ -246,16 +321,28 @@ instances later.
 
 ### Verification
 
+If you went with **Option A** (virtual entities only), the wizard does
+a read-only round-trip:
+
 ```
 Quick verification: confirm the full read/write path works.
-  Will toggle light.living_room_lamp (Living Room Lamp) on then off.
+  No safe writable lights found; doing a read-only round-trip
+  against input_boolean.kitchen_lights.
 OK to proceed? [Y/n]:
 ```
 
-The wizard picks a safe writable light (Tier-1 forbidden entities are
-filtered out before this list is shown). If you have only sensors or
-input_booleans, it falls back to a read-only round-trip and tells you
-so. Confirm, watch your bulb flick on/off, and you're done.
+If you went with **Option B** or **Option C** (a `light.*` entity
+exists), the wizard does a full toggle/revert:
+
+```
+Quick verification: confirm the full read/write path works.
+  Will toggle light.virtual_kitchen (Virtual Kitchen Light) on then off.
+OK to proceed? [Y/n]:
+```
+
+Either path is enough to complete onboarding. The full toggle is
+satisfying to watch (Option C lets you see a real bulb flick); the
+read-only path is equally valid as a security/connectivity check.
 
 ### Files written
 
@@ -284,13 +371,30 @@ Open it:
 $EDITOR ~/.sandcastle/home/prod-allowlist.yaml
 ```
 
-The file is heavily commented. To allow your verification bulb, scroll
-to the `entities:` section and uncomment + adapt:
+The file is heavily commented. To allow the entities you created in
+Phase 2, scroll to the `entities:` section and uncomment + adapt:
 
 ```yaml
 entities:
-  light.living_room_lamp:
-    services: [turn_on, turn_off]
+  # Option A — virtual input_booleans:
+  input_boolean.kitchen_lights:
+    services: [turn_on, turn_off, toggle]
+  input_boolean.living_room_lights:
+    services: [turn_on, turn_off, toggle]
+  input_boolean.bedroom_lights:
+    services: [turn_on, turn_off, toggle]
+  input_boolean.hall_lights:
+    services: [turn_on, turn_off, toggle]
+  input_boolean.away_mode:
+    services: [turn_on, turn_off, toggle]
+
+  # Option B — virtual template light:
+  # light.virtual_kitchen:
+  #   services: [turn_on, turn_off]
+
+  # Option C — real bulb:
+  # light.living_room_lamp:
+  #   services: [turn_on, turn_off]
 ```
 
 Save. The agent can now toggle that one specific light, and only that
@@ -374,9 +478,12 @@ forbidden check. Add at least one (Phase 2) and re-run.
 
 The token works, but the round-trip failed (e.g. WebSocket dropped,
 state didn't change). Onboarding still completes; the failure is
-recorded as `verification: failed_warn` in `profile.yaml`. Most often
-this means the bulb is offline. Power-cycle it and re-run
-`prod onboard --reonboard`.
+recorded as `verification: failed_warn` in `profile.yaml`. Common
+causes: a real bulb is offline (Option C — power-cycle it), the
+template light's underlying `input_boolean` doesn't exist (Option B —
+double-check the helper name matches the template's
+`value_template`), or HA is mid-restart. Re-run `prod onboard
+--reonboard` once the underlying issue is fixed.
 
 ### "Self-signed cert" / TLS errors
 
