@@ -1,11 +1,18 @@
 # Prod onboarding — for first-time HA users
 
 This walks you from "I have no smart home" to "sandcastle-sim agent is
-talking to a real Home Assistant on my LAN, against my own devices,
-under the guard rails described in `docs/security.md`."
+talking to a real Home Assistant on my LAN, under the guard rails
+described in `docs/security.md`."
 
-If you already have HA running and at least one entity, skip to
-[Phase 4](#phase-4-run-sandcastle-sim-prod-onboard).
+The doc is in **two parts**:
+
+1. **Part 1 — Set up HA and add a device.** Get HA running on a small
+   computer, then create five virtual entities through HA's UI. No
+   purchases, no yaml editing.
+2. **Part 2 — Onboard sandcastle-sim.** Generate a token, run the
+   wizard. **This part is identical whether you came from Part 1 or
+   already had HA** — if you've got HA + at least one entity, skip
+   straight to Part 2.
 
 > [!NOTE]
 > This work is on the `prod-profile-design` branch and not yet merged
@@ -16,25 +23,10 @@ If you already have HA running and at least one entity, skip to
 > [What's next](#whats-next-and-whats-not-yet-built) for the honest
 > state of things.
 
----
-
-## What you're about to do
-
-1. Buy or repurpose a small computer to run Home Assistant.
-2. Install Home Assistant on it.
-3. Add one device (or a virtual entity) so we have something to verify against.
-4. Generate a Long-Lived Access Token.
-5. Run `sandcastle-sim prod onboard` and let it wire everything up.
-
-End state: a `~/.sandcastle/<your-label>/` directory holding your token
-(chmod 600), a default-deny allowlist, and a verified read/write path
-to one specific device of your choosing.
-
-**Estimated time:** 1.5–2 hours of actual hands-on work, plus shipping
+**Estimated time:** ~1.5 hours of actual hands-on work, plus shipping
 if you order an HA host.
-**Estimated cost:** £100 one-off for the HA host, or £0 if you have a
-machine to repurpose. **No smart-device purchases required** — the
-default Phase 2 path uses HA's built-in virtual entities.
+**Estimated cost:** £100 one-off for the HA host, or £0 if you repurpose
+a spare machine. No smart-device purchases required.
 
 ---
 
@@ -58,13 +50,10 @@ default Phase 2 path uses HA's built-in virtual entities.
 ### Devices to verify against
 
 The wizard's first-run verification needs at least one safe entity in
-HA. **The recommended default path uses zero hardware** — HA's built-in
-virtual entities are enough to prove the entire stack works. Step-by-step
-instructions are in [Phase 2](#phase-2-add-virtual-devices-default).
-
-If you'd rather buy a smart bulb to *see* the agent toggling something
-in the real world, that path is documented as the [hardware option](#option-c--add-real-hardware-optional-1015)
-at the end of Phase 2.
+HA. **No purchases needed** — Phase 2 walks you through creating five
+virtual entities through HA's Helpers UI in about five minutes.
+Optional hardware and template-light upgrades are described under
+[Going further](#going-further) at the end.
 
 ### A network
 
@@ -73,6 +62,13 @@ from. Wired ethernet is preferred for the HA host; Wi-Fi is fine for
 your laptop.
 
 ---
+
+# Part 1 — Set up HA and add a device
+
+End of Part 1: you have HA running on its own machine and five virtual
+entities visible in HA's UI. From the system's POV you are now an
+"existing HA user with one device", and Part 2 is the same for you as
+for someone who skipped Part 1.
 
 ## Phase 1: Get Home Assistant running
 
@@ -125,24 +121,17 @@ stuck later.
 
 ---
 
-## Phase 2: Add virtual devices (default)
+## Phase 2: Add virtual devices
 
 The wizard refuses to complete onboarding without at least one safe
-entity in HA. **The default path uses HA's built-in virtual entities
-and requires no purchases.**
-
-Three options, in increasing friction. Stop at whichever level you're
-comfortable with — every level is enough for the wizard to verify.
-
-### Option A — Virtual entities via HA Helpers (default, ~5 minutes)
-
-Goal: a small "house" of toggleable entities so the agent has things
-to route commands at. Zero yaml editing, all done through HA's UI.
+entity in HA. We give it five — all virtual, all togglable, no
+purchases — through HA's built-in Helpers UI.
 
 In HA, go to **Settings → Devices & Services → Helpers tab**. Click
 **Create Helper** and choose **Toggle** for each of the following.
 Use these names exactly so the wizard's verification picks something
-sensible and the allowlist examples in this doc match your install:
+sensible and the allowlist examples later in this doc match your
+install:
 
 | Helper name           | Entity ID it creates              |
 |-----------------------|-----------------------------------|
@@ -152,8 +141,8 @@ sensible and the allowlist examples in this doc match your install:
 | `Hall lights`         | `input_boolean.hall_lights`       |
 | `Away mode`           | `input_boolean.away_mode`         |
 
-That's enough. Five entities, all togglable, none of them real, none
-of them dangerous. The wizard will pick one of them for a read-only
+That's it. Five entities, all togglable, none of them real, none of
+them dangerous. The wizard will pick one of them for a read-only
 verification round-trip — proving your token, the REST API, and the
 WebSocket all work, without touching any physical hardware.
 
@@ -161,92 +150,21 @@ WebSocket all work, without touching any physical hardware.
 > "Read-only verification" sounds weaker than it is. It proves every
 > security-critical part of the connection: token authenticates, REST
 > reads succeed, WebSocket subscribes. The only thing it doesn't prove
-> is that you can *see* a state change happen in the real world — and
-> for a virtual entity, there's nothing physical to see anyway. If you
-> later want a "watch the agent toggle something visible" demo, see
-> Option B or Option C below.
+> is that you can *see* a physical state change — and for a virtual
+> entity, there's nothing physical to see anyway. Hardware and
+> template-light upgrades are described under [Going further](#going-further)
+> at the end.
 
-When you're done, jump to [Phase 3](#phase-3-create-an-access-token).
-
-### Option B — Add a virtual *light* (one yaml edit, ~10 minutes)
-
-If you want the wizard to do a *full* round-trip (read state → toggle
-→ wait for confirmation → revert), you need at least one entity whose
-domain is `light.*`. HA Helpers don't create lights through the UI;
-you need a one-time `configuration.yaml` edit.
-
-1. In HA, install the **File Editor** add-on (Settings → Add-ons →
-   Add-on Store → File Editor → Install → Start). Open it.
-2. Open `configuration.yaml`.
-3. Append the following block at the end:
-
-   ```yaml
-   light:
-     - platform: template
-       lights:
-         virtual_kitchen:
-           friendly_name: "Virtual Kitchen Light"
-           value_template: "{{ states('input_boolean.kitchen_lights') }}"
-           turn_on:
-             service: input_boolean.turn_on
-             target:
-               entity_id: input_boolean.kitchen_lights
-           turn_off:
-             service: input_boolean.turn_off
-             target:
-               entity_id: input_boolean.kitchen_lights
-   ```
-
-4. Save. **Settings → Developer Tools → YAML tab → Check Configuration**.
-   If it says "Valid", click **Restart** (or restart HA from
-   Settings → System → Restart).
-5. After HA comes back, you have a new entity:
-   `light.virtual_kitchen`. It's wired to `input_boolean.kitchen_lights`
-   from Option A — toggling either one toggles the other. The wizard
-   will pick this for full round-trip verification.
-
-You can repeat the block for `living_room`, `bedroom`, etc. once you
-have it working for one.
-
-> [!TIP]
-> If `Check Configuration` complains, the indentation of the yaml
-> block is the usual culprit. Each level is two spaces; mixing tabs
-> and spaces is the most common gotcha.
-
-### Option C — Add real hardware (optional, £10–£15)
-
-If you want to *see* the agent toggle a real bulb in your house — a
-genuinely satisfying first-run moment — pick up one of these:
-
-- TP-Link Tapo L530E (~£10–£12)
-- Wiz A60 colour bulb (~£12–£15)
-
-Both are Wi-Fi, both are auto-discovered by HA's first-party
-integrations, and both appear as `light.*` after pairing. Steps:
-
-1. Plug the bulb into a lamp, power on, and put it in pairing mode
-   per its instructions (usually: turn on, off, on, off, on — until
-   it pulses).
-2. In HA: **Settings → Devices & Services → Add Integration**.
-3. Search for "Tapo" or "Wiz". Follow the integration's pairing flow.
-   You'll typically log into the brand's cloud account once, after
-   which HA finds your bulb automatically.
-4. Note the entity ID under **Devices & Services** — something like
-   `light.living_room_lamp`. Rename it in HA if you want.
-
-The wizard will pick this for full round-trip verification (toggle on,
-revert off) — same code path as Option B, but with a physical light
-flicking in front of you.
-
-> [!WARNING]
-> Avoid bulbs whose entity_id or friendly name contains the words
-> "heater", "oven", "kettle", "iron", "fireplace", "radiator", etc.
-> sandcastle-sim's Tier-1 forbidden check will refuse to control them
-> regardless of allowlist — this is intentional fire safety, see
-> `docs/security.md` §5.1. A `light.kettle_corner` lamp **will be
-> refused** until renamed.
+You're done with Part 1. From here, the rest of the doc is the same
+for everyone — first-time tester or seasoned HA user alike.
 
 ---
+
+# Part 2 — Onboard sandcastle-sim
+
+You're here either because you finished Part 1, or because you already
+had HA running with at least one entity. Either way, this part is the
+same.
 
 ## Phase 3: Create an access token
 
@@ -321,8 +239,8 @@ instances later.
 
 ### Verification
 
-If you went with **Option A** (virtual entities only), the wizard does
-a read-only round-trip:
+If your HA contains only virtual entities (the Part 1 default), the
+wizard does a read-only round-trip:
 
 ```
 Quick verification: confirm the full read/write path works.
@@ -331,18 +249,11 @@ Quick verification: confirm the full read/write path works.
 OK to proceed? [Y/n]:
 ```
 
-If you went with **Option B** or **Option C** (a `light.*` entity
-exists), the wizard does a full toggle/revert:
-
-```
-Quick verification: confirm the full read/write path works.
-  Will toggle light.virtual_kitchen (Virtual Kitchen Light) on then off.
-OK to proceed? [Y/n]:
-```
-
-Either path is enough to complete onboarding. The full toggle is
-satisfying to watch (Option C lets you see a real bulb flick); the
-read-only path is equally valid as a security/connectivity check.
+If your HA contains at least one `light.*` entity (because you
+followed one of the upgrade paths under [Going further](#going-further),
+or because you already had a real bulb), the wizard does a full
+toggle/revert against that light. Either path is enough to complete
+onboarding.
 
 ### Files written
 
@@ -371,12 +282,11 @@ Open it:
 $EDITOR ~/.sandcastle/home/prod-allowlist.yaml
 ```
 
-The file is heavily commented. To allow the entities you created in
-Phase 2, scroll to the `entities:` section and uncomment + adapt:
+The file is heavily commented. To allow the five entities you created
+in Phase 2, scroll to the `entities:` section and replace it with:
 
 ```yaml
 entities:
-  # Option A — virtual input_booleans:
   input_boolean.kitchen_lights:
     services: [turn_on, turn_off, toggle]
   input_boolean.living_room_lights:
@@ -387,14 +297,6 @@ entities:
     services: [turn_on, turn_off, toggle]
   input_boolean.away_mode:
     services: [turn_on, turn_off, toggle]
-
-  # Option B — virtual template light:
-  # light.virtual_kitchen:
-  #   services: [turn_on, turn_off]
-
-  # Option C — real bulb:
-  # light.living_room_lamp:
-  #   services: [turn_on, turn_off]
 ```
 
 Save. The agent can now toggle that one specific light, and only that
@@ -479,11 +381,10 @@ forbidden check. Add at least one (Phase 2) and re-run.
 The token works, but the round-trip failed (e.g. WebSocket dropped,
 state didn't change). Onboarding still completes; the failure is
 recorded as `verification: failed_warn` in `profile.yaml`. Common
-causes: a real bulb is offline (Option C — power-cycle it), the
-template light's underlying `input_boolean` doesn't exist (Option B —
-double-check the helper name matches the template's
-`value_template`), or HA is mid-restart. Re-run `prod onboard
---reonboard` once the underlying issue is fixed.
+causes: HA is mid-restart, a real bulb (if you added one via "Going
+further") is offline, or a template light's underlying
+`input_boolean` doesn't exist. Re-run `prod onboard --reonboard` once
+the underlying issue is fixed.
 
 ### "Self-signed cert" / TLS errors
 
@@ -526,13 +427,74 @@ Use `prod onboard --reonboard` to redo the wizard (preserves
 
 ## You're set up
 
-If you got through Phase 4 with a `verification: round_trip` outcome,
-the security-critical parts of the integration are working: token
-storage, REST + WebSocket auth, forbidden-pattern detection, atomic
-state writes, and the file layout the future authorization stack will
-read from. The rest is incremental wiring — none of it changes the
-shape of what you just set up.
+If you got through Phase 4 with either `verification: round_trip` or
+`verification: read_only`, the security-critical parts of the
+integration are working: token storage, REST + WebSocket auth,
+forbidden-pattern detection, atomic state writes, and the file layout
+the future authorization stack will read from. The rest is incremental
+wiring — none of it changes the shape of what you just set up.
 
 Next time you want a new feature on this profile, see the open
 questions in `docs/security.md` §16 — your answers there steer the
 implementation.
+
+---
+
+## Going further
+
+Optional upgrades, in order of friction. None of these are required;
+the default Part 1 setup is sufficient for everything sandcastle-sim
+does today.
+
+### See an HA tile flick under agent control (one yaml edit)
+
+Add a *template light* wired to one of your `input_boolean` helpers,
+so the wizard can do a full toggle/revert that you can watch in HA's
+UI. In HA, install the **File Editor** add-on (Settings → Add-ons →
+Add-on Store → File Editor → Install → Start), open
+`configuration.yaml`, and append:
+
+```yaml
+light:
+  - platform: template
+    lights:
+      virtual_kitchen:
+        friendly_name: "Virtual Kitchen Light"
+        value_template: "{{ states('input_boolean.kitchen_lights') }}"
+        turn_on:
+          service: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.kitchen_lights
+        turn_off:
+          service: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.kitchen_lights
+```
+
+**Settings → Developer Tools → YAML → Check Configuration**, then
+restart HA. You now have `light.virtual_kitchen` wired to
+`input_boolean.kitchen_lights`. Re-run `prod onboard --reonboard` and
+the wizard will pick the light for round-trip verification. Add it to
+your allowlist with `services: [turn_on, turn_off]`.
+
+### See a real bulb flick (£10–£15)
+
+Pick up a TP-Link Tapo L530E (~£10–£12) or Wiz A60 (~£12–£15). Both
+are auto-discovered by HA's first-party integrations and appear as
+`light.*` after pairing. Add the integration via **Settings →
+Devices & Services → Add Integration**, follow its pairing flow, and
+re-run `prod onboard --reonboard`.
+
+> [!WARNING]
+> Avoid bulbs whose name contains heat words ("heater", "oven",
+> "kettle", "iron", "fireplace", "radiator", etc.) — sandcastle-sim's
+> Tier-1 forbidden check refuses them regardless of allowlist, by
+> design. See `docs/security.md` §5.1.
+
+### Populate a richer simulated home (future)
+
+The staging profile's simulator publishes to MQTT. Pointing it at the
+user's HA's MQTT integration would let it furnish a full simulated
+home in your real HA — same agent → HA → entity path as today, just
+with the simulator behind HA. Not yet wired; flag in the issue tracker
+if you want it.
