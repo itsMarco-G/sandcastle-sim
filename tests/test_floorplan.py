@@ -168,6 +168,42 @@ def test_auto_layout_handles_whole_home(rooms):
     assert out["climate.home_thermostat"] == {"area": None, "type": "climate"}
 
 
+def test_auto_layout_whole_home_with_assigned_area_is_layout_skipped(rooms):
+    """Real HA assigns areas to every entity in a device, including
+    whole-home types like power sensors. The layout must drop the
+    area for whole-home types so validate()'s area-is-None skip
+    applies; otherwise it gets rejected for missing x/y."""
+    inv = [
+        {"entity_id": "sensor.flex_current_consumption",
+         "area": "kitchen", "type": "power"},
+    ]
+    out = fp.auto_layout(inv, rooms, force=True)
+    assert out["sensor.flex_current_consumption"] == {"area": None, "type": "power"}
+    # Must round-trip through validate without raising.
+    fp.validate({
+        "version": 1,
+        "rooms": rooms,
+        "devices": out,
+    })
+
+
+def test_auto_layout_many_switches_stay_in_room_bounds(rooms):
+    """A real smart plug like the TP-Link Flex exposes 4 switch
+    entities (power + 3 config toggles). With a fixed 80px stride,
+    the 4th lands at x=430 — outside a 350-wide kitchen. Regression
+    pin: the placer must scale to the room width."""
+    inv = [
+        {"entity_id": f"switch.flex_{i}", "area": "kitchen", "type": "switch"}
+        for i in range(5)
+    ]
+    out = fp.auto_layout(inv, rooms, force=True)
+    kitchen_w = rooms["kitchen"]["w"]
+    for eid, dev in out.items():
+        assert 0 <= dev["x"] <= kitchen_w, (
+            f"{eid} at x={dev['x']} outside kitchen (w={kitchen_w})"
+        )
+
+
 def test_auto_layout_spreads_multiple_lights(rooms):
     inv = [
         {"entity_id": "light.living_a", "area": "living_room", "type": "light"},

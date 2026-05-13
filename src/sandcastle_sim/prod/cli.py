@@ -72,7 +72,62 @@ def cmd_onboard(args: argparse.Namespace) -> int:
         reonboard=getattr(args, "reonboard", False),
         insecure=getattr(args, "insecure", False),
     )
-    return onboard.run_onboard(onboard.TerminalConsole(), opts)
+    rc = onboard.run_onboard(onboard.TerminalConsole(), opts)
+    if rc == 0:
+        _mirror_real_preset(getattr(args, "label", None))
+    return rc
+
+
+def _mirror_real_preset(label_arg) -> None:
+    """Write workdir/.env.real from the newly-onboarded profile.
+
+    `prod onboard` writes the profile to `~/.sandcastle/<label>/.env`,
+    but `sandcastle-sim prod-live` reads from a workdir-local
+    `.env.real` preset. Without this hook, a successful onboard leaves
+    prod-live unable to find its preset. Resolves the workdir the same
+    way the top-level CLI does so users running from a checkout vs. a
+    pip-install land in the right place.
+    """
+    from pathlib import Path
+    from .. import paths as legacy_paths  # noqa: F401  (kept for symmetry)
+    from . import paths
+    from ..cli import _resolve_workdir
+
+    # `prod onboard` doesn't accept --workdir, so use the same default
+    # resolution as the rest of the CLI (cwd if it looks like a repo,
+    # else ~/.local/share/sandcastle-sim).
+    workdir = _resolve_workdir(None)
+
+    # Find which profile was just written. If the user passed --label,
+    # use it; otherwise fall back to the latest-mtime profile dir.
+    if label_arg:
+        profile_env = paths.env_path(label_arg)
+    else:
+        profile_root = Path.home() / ".sandcastle"
+        if not profile_root.is_dir():
+            return
+        envs = sorted(
+            profile_root.glob("*/.env"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if not envs:
+            return
+        profile_env = envs[0]
+
+    if not profile_env.is_file():
+        return
+    dst = workdir / ".env.real"
+    header = (
+        f"# Auto-mirrored from {profile_env} on `prod onboard`. The real-HA\n"
+        f"# preset that `sandcastle-sim prod-live` reads. Regenerated on every\n"
+        f"# `prod onboard` (including --reonboard) so a rotated token stays\n"
+        f"# in sync. Edit the source under ~/.sandcastle/<label>/.env, not\n"
+        f"# this file.\n"
+    )
+    dst.write_text(header + profile_env.read_text() + "\n")
+    dst.chmod(0o600)
+    print(f"  Mirrored to {dst} (used by `sandcastle-sim prod-live`).")
 
 
 # --------------------------------------------------------------- dispatch
