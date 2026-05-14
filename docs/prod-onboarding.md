@@ -326,12 +326,17 @@ Honest status as of this branch:
 | `prod audit` | Not yet built. |
 | `prod refresh` | Not yet built. |
 | Authorization stack (forbidden → danger → allowlist → rate limit → first-touch) | Detector + state primitives exist. The runtime guard composing them is the next iteration. |
-| Agent / chat / MCP / GUI talking to real HA | Not yet wired through the (unbuilt) guard. Today, the agent surface still operates against staging only. |
+| Agent / chat / MCP / GUI talking to real HA | **Implemented** via `sandcastle-sim prod-live` (wires MCP + simulator at the active HA). The runtime authorization guard above is what's still missing — live mode forwards tool calls without it today. |
+| Twin mode (Docker HA mirroring real HA's inventory) | **Implemented** via `sandcastle-sim prod-digital-twin` + `prod-sync`. |
 
-So: the onboarding works end-to-end, but the *agent* doesn't yet talk
-to your real HA through the prod profile. That's deliberate — we built
-the safety primitives first. Wiring the agent in without the guard
-would be the wrong order.
+So: the onboarding works end-to-end, the agent does reach real HA
+in live mode, but it does so without the safety-guard composition
+layer. That's deliberate ordering — detector + state primitives
+first; the composing guard is the next iteration.
+
+After onboarding, the next move is usually `sandcastle-sim prod-digital-twin`
+(safe sandbox against your home's inventory). See [`modes.md`](modes.md)
+for the lifecycle and current state of each layer.
 
 If you want to see the design end-state, read:
 
