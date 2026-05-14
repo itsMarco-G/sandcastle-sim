@@ -157,8 +157,18 @@ def _build_app(devices: List[Device]) -> web.Application:
         # falling back to the bundled package seed. Validated on every
         # read; bad JSON surfaces as a 500 rather than letting the GUI
         # crash on undefined fields.
+        #
+        # We also tell the GUI which view to render. The bundled demo
+        # uses the SVG floorplan (curated rooms, walls, furniture).
+        # Anything customised — including prod-digital-twin and
+        # prod-live, whose `floorplan auto` produces a workdir copy —
+        # uses the room-grouped cards view, which doesn't depend on
+        # spatial layout and scales to arbitrary HA inventories.
         from ..floorplan import (
-            load_floorplan, resolve_floorplan_path, FloorplanError,
+            FloorplanError,
+            load_floorplan,
+            resolve_floorplan_path,
+            seed_floorplan_path,
         )
 
         path = resolve_floorplan_path()
@@ -174,6 +184,7 @@ def _build_app(devices: List[Device]) -> web.Application:
                 {"error": f"floorplan.json invalid: {exc}"},
                 status=500,
             )
+        data["view"] = "floorplan" if path == seed_floorplan_path() else "cards"
         return web.json_response(data)
 
     async def health(_request: web.Request) -> web.Response:

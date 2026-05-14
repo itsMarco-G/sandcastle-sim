@@ -221,7 +221,7 @@ def test_auto_layout_spreads_multiple_lights(rooms):
 
 def test_load_round_trip_default_floorplan(tmp_path):
     """The bundled seed floorplan.json loads + re-saves identically."""
-    src = fp._seed_floorplan_path()
+    src = fp.seed_floorplan_path()
     data = fp.load_floorplan(src)
     out = tmp_path / "round_trip.json"
     fp.save_floorplan(out, data)
@@ -241,7 +241,7 @@ def test_save_rejects_invalid(tmp_path):
 def test_resolve_floorplan_path_falls_back_to_seed_when_workdir_empty(tmp_path):
     """No workdir copy → resolver returns the package seed."""
     p = fp.resolve_floorplan_path(tmp_path)
-    assert p == fp._seed_floorplan_path()
+    assert p == fp.seed_floorplan_path()
 
 
 def test_resolve_floorplan_path_prefers_workdir_when_seeded(tmp_path):
@@ -249,7 +249,7 @@ def test_resolve_floorplan_path_prefers_workdir_when_seeded(tmp_path):
     state = tmp_path / ".sandcastle"
     state.mkdir()
     wd_file = state / "floorplan.json"
-    wd_file.write_text(fp._seed_floorplan_path().read_text())
+    wd_file.write_text(fp.seed_floorplan_path().read_text())
     p = fp.resolve_floorplan_path(tmp_path)
     assert p == wd_file
 

@@ -112,6 +112,80 @@
       50% { opacity: 0.4; }
     }
     .alarm-on { animation: pulse-alarm 800ms ease-in-out infinite; }
+
+    /* === Cards view (used for prod-live / prod-digital-twin /
+       anything customised — anywhere we can't trust a curated
+       floor-plan layout). Room-grouped responsive wrap-grids. === */
+    .cards-room {
+      border: 1px solid rgb(51 65 85);     /* slate-700 */
+      background: rgb(2 6 23);             /* slate-950 */
+      border-radius: 0.75rem;
+      padding: 0.75rem 1rem 1rem;
+    }
+    .cards-room + .cards-room { margin-top: 0.75rem; }
+    .cards-room-title {
+      font-size: 0.6875rem;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: rgb(148 163 184);             /* slate-400 */
+      margin-bottom: 0.5rem;
+    }
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+      gap: 0.5rem;
+    }
+    .card-device {
+      border: 1px solid rgb(51 65 85);
+      background: rgb(15 23 42 / 0.92);    /* slate-900 alpha */
+      border-radius: 0.5rem;
+      padding: 0.5rem 0.625rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      transition: filter 200ms ease, box-shadow 240ms ease,
+                  border-color 120ms ease;
+    }
+    .card-device.clickable { cursor: pointer; }
+    .card-device.clickable:hover { filter: brightness(1.25); }
+    .card-device.clickable:active { border-color: rgb(99 102 241); }
+    .card-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+    .card-title {
+      font-size: 0.75rem;
+      color: rgb(203 213 225);             /* slate-300 */
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .card-badge {
+      font-size: 0.5625rem;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      color: rgb(129 140 248);             /* indigo-400 */
+      flex-shrink: 0;
+    }
+    .card-row {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .card-icon {
+      width: 36px;
+      height: 36px;
+      flex-shrink: 0;
+    }
+    .card-value {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.875rem;
+      color: rgb(241 245 249);             /* slate-100 */
+      font-weight: 600;
+    }
   </style>
 </head>
 <body class="bg-slate-900 text-slate-100 font-sans antialiased">
@@ -125,9 +199,13 @@
 
   <main class="grid lg:grid-cols-[minmax(0,1fr)_320px] gap-4 p-4">
     <section class="bg-slate-950 border border-slate-700 rounded-xl p-3">
+      <!-- Floorplan view (curated demo): SVG with walls/furniture/devices -->
       <svg id="floorplan" viewBox="0 0 1100 720" class="w-full h-auto" preserveAspectRatio="xMidYMid meet">
         <!-- Room boundaries — drawn by JS so we can reference rooms by key. -->
       </svg>
+      <!-- Cards view (prod / custom): per-room wrap-grid of device cards.
+           Populated by buildCardsView() when /api/floorplan reports view=="cards". -->
+      <div id="cards-view" class="hidden"></div>
       <div id="whole-home" class="mt-3 grid grid-cols-3 gap-2 text-xs"></div>
     </section>
 
@@ -166,6 +244,11 @@ let ROOMS = {};
 let DEVICES = {};
 let BACKDROP = null;
 let VIEWBOX = [0, 0, 1100, 720];
+// "floorplan" → curated SVG (bundled demo). "cards" → room-grouped
+// HTML wrap-grids (prod-live / prod-digital-twin / anything customised).
+// Decided server-side from the resolved floorplan.json path; we just
+// branch on it here.
+let VIEW = "floorplan";
 
 // Friendly names that look better than the auto-derived ones in the
 // event panel. Filled lazily from /api/states (uses HA's
@@ -269,6 +352,7 @@ async function main() {
     ROOMS = fp.rooms || {};
     DEVICES = fp.devices || {};
     BACKDROP = fp.backdrop || null;
+    VIEW = fp.view === "cards" ? "cards" : "floorplan";
     if (Array.isArray(fp.viewbox) && fp.viewbox.length === 4) VIEWBOX = fp.viewbox;
     document.getElementById("floorplan").setAttribute("viewBox", VIEWBOX.join(" "));
   } catch (e) {
@@ -276,7 +360,13 @@ async function main() {
     return;
   }
 
-  drawRooms();
+  if (VIEW === "cards") {
+    document.getElementById("floorplan").classList.add("hidden");
+    document.getElementById("cards-view").classList.remove("hidden");
+    buildCardsView();
+  } else {
+    drawRooms();
+  }
 
   // Build the WebSocket URL relative to the page itself so the proxy
   // resolves to the same host:port the GUI was loaded from. Works
@@ -311,6 +401,7 @@ async function main() {
       continue;
     }
     if (meta.area === null) renderWholeHome(eid, meta, st);
+    else if (VIEW === "cards") renderCardDevice(eid, meta, st);
     else renderRoomDevice(eid, meta, st);
   }
 
@@ -713,6 +804,129 @@ function renderRoomDevice(eid, meta, state) {
   updateDevice(eid, state);
 }
 
+// ============================================================
+// Cards view — room-grouped HTML wrap-grids
+// ============================================================
+// Used when /api/floorplan reports view=="cards" (prod-live,
+// prod-digital-twin, or any workdir-customised floorplan). Each
+// device card has an inline <svg> body so the per-type renderers
+// (renderLightBody, renderLockBody, ...) work unchanged — they
+// mutate an SVG <g>, and it doesn't matter whether that <g> lives
+// inside the big floorplan SVG or a tiny per-card icon SVG.
+
+// Friendly title for a room key. Prefer rooms[key].name, fall back to
+// humanising the key (snake_case → Title Case).
+function roomTitle(key) {
+  const r = ROOMS[key];
+  if (r && r.name) return r.name;
+  return key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+// Build one section per room that contains at least one device.
+// Iterates ROOMS in insertion order so the floorplan.json author
+// controls the order. Any device whose area isn't in ROOMS gets a
+// trailing "unknown" section (shouldn't happen — validator enforces
+// referential integrity — but guards against partial data).
+function buildCardsView() {
+  const root = document.getElementById("cards-view");
+  root.innerHTML = "";
+
+  // Group devices by area. Skip whole-home (area=null) — those render
+  // in the existing whole-home strip.
+  const byRoom = new Map();
+  for (const [eid, meta] of Object.entries(DEVICES)) {
+    if (meta.area == null) continue;
+    if (!byRoom.has(meta.area)) byRoom.set(meta.area, []);
+    byRoom.get(meta.area).push(eid);
+  }
+
+  const orderedKeys = [
+    ...Object.keys(ROOMS).filter((k) => byRoom.has(k)),
+    ...[...byRoom.keys()].filter((k) => !(k in ROOMS)),
+  ];
+
+  for (const key of orderedKeys) {
+    const section = document.createElement("section");
+    section.className = "cards-room";
+    section.dataset.room = key;
+    const title = document.createElement("div");
+    title.className = "cards-room-title";
+    title.textContent = roomTitle(key);
+    section.appendChild(title);
+    const grid = document.createElement("div");
+    grid.className = "cards-grid";
+    grid.id = "cards-grid-" + cssEscape(key);
+    section.appendChild(grid);
+    root.appendChild(section);
+  }
+}
+
+function renderCardDevice(eid, meta, state) {
+  const grid = document.getElementById("cards-grid-" + cssEscape(meta.area));
+  if (!grid) return;  // unknown area; shouldn't happen post-validation
+
+  const card = document.createElement("div");
+  card.className = "card-device";
+  card.dataset.eid = eid;
+
+  const head = document.createElement("div");
+  head.className = "card-head";
+  const title = document.createElement("span");
+  title.className = "card-title";
+  title.textContent = state.attributes.friendly_name || eid;
+  title.title = eid;  // full entity_id on hover
+  const badge = document.createElement("span");
+  badge.className = "card-badge";
+  badge.textContent = ((state.attributes && state.attributes.protocol) || "MQTT").toUpperCase();
+  head.appendChild(title);
+  head.appendChild(badge);
+  card.appendChild(head);
+
+  const row = document.createElement("div");
+  row.className = "card-row";
+  // Tiny icon SVG. viewBox matches the floorplan device-body coords
+  // (~ -16..+16 range used by the per-type renderers) so the same
+  // primitives render at a sensible size in the 36×36 box.
+  const iconSvg = document.createElementNS(SVG, "svg");
+  iconSvg.setAttribute("class", "card-icon");
+  iconSvg.setAttribute("viewBox", "-16 -16 32 32");
+  const body = document.createElementNS(SVG, "g");
+  body.setAttribute("class", "device-icon");
+  iconSvg.appendChild(body);
+  row.appendChild(iconSvg);
+  const value = document.createElement("div");
+  value.className = "card-value";
+  row.appendChild(value);
+  card.appendChild(row);
+
+  grid.appendChild(card);
+
+  // DEVICE_GROUPS shape mirrors the floorplan path: `g` is the
+  // element that gets `.alarm-on` toggled (the card itself in this
+  // view), `body` is the SVG <g> the per-type renderers mutate,
+  // `value` is the element whose textContent shows ON / 80% / 22°C.
+  // `cardEl` is the cards-view-only field used by renderLightBody to
+  // paint a CSS box-shadow halo instead of an SVG glow circle.
+  DEVICE_GROUPS[eid] = {
+    g: card, body, value, meta, cardEl: card,
+    // Floorplan-only fields left undefined: glowCircle, glowStops, label.
+  };
+
+  // Wire click handlers — same mapping as renderRoomDevice.
+  card.classList.add("clickable");
+  if (meta.type === "lock")              card.addEventListener("click", () => onLockToggle(eid));
+  else if (meta.type === "light")        card.addEventListener("click", () => onLightToggle(eid));
+  else if (meta.type === "switch")       card.addEventListener("click", () => onSwitchToggle(eid));
+  else if (meta.type === "cover")        card.addEventListener("click", () => onCoverToggle(eid));
+  else if (meta.type === "contact")      card.addEventListener("click", () => onContactToggle(eid));
+  else if (meta.type === "motion"
+        || meta.type === "leak"
+        || meta.type === "smoke")        card.addEventListener("click", () => onSensorPulse(eid));
+  else if (meta.type === "temp")         card.classList.remove("clickable");
+
+  updateDevice(eid, state);
+}
+
 function updateDevice(eid, state) {
   const ent = DEVICE_GROUPS[eid];
   if (!ent) return;
@@ -771,7 +985,9 @@ function renderLightBody(ent, state) {
 
   // Drive the room halo. Brightness scales radius (60..170) and
   // opacity (0.15..0.7) so a 100% light fills the room while a 10%
-  // bedside lamp barely glows.
+  // bedside lamp barely glows. In cards view there's no room halo —
+  // instead the card itself gets a CSS box-shadow tinted to the
+  // bulb colour, scaled by brightness.
   if (ent.glowCircle && ent.glowStops) {
     const intensity = on ? Math.max(0.15, brightness / 255) : 0;
     const radius = on ? 60 + intensity * 110 : 0;
@@ -783,7 +999,32 @@ function renderLightBody(ent, state) {
     ent.glowStops[1].setAttribute("stop-opacity", (peakAlpha * 0.35).toFixed(3));
     ent.glowStops[2].setAttribute("stop-color", lightColor);
     ent.glowStops[2].setAttribute("stop-opacity", 0);
+  } else if (ent.cardEl) {
+    if (on) {
+      const intensity = Math.max(0.2, brightness / 255);
+      const spread = (8 + intensity * 18).toFixed(0);
+      const alpha = Math.min(0.65, 0.25 + intensity * 0.5).toFixed(2);
+      ent.cardEl.style.boxShadow =
+        `0 0 ${spread}px rgba(${rgbCsv(lightColor)}, ${alpha})`;
+    } else {
+      ent.cardEl.style.boxShadow = "";
+    }
   }
+}
+
+// Convert "#fde68a" or "rgb(253, 230, 138)" into "253, 230, 138" so we
+// can drop it inside an rgba() halo. Limited to those two forms
+// because that's all renderLightBody emits.
+function rgbCsv(color) {
+  if (color.startsWith("#")) {
+    const h = color.slice(1);
+    const n = h.length === 3
+      ? h.split("").map((c) => parseInt(c + c, 16))
+      : [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+    return n.join(", ");
+  }
+  const m = /rgb\(([^)]+)\)/.exec(color);
+  return m ? m[1] : "253, 230, 138";
 }
 
 function renderSwitchBody(ent, state) {
