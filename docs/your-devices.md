@@ -46,8 +46,8 @@ clicks. That's the home you're about to customise.
 
 Open your coding agent in the project root. **First thing to do: ask
 it to read [`AGENTS.md`](../AGENTS.md).** That file contains the
-mechanics — file paths, the MCP URL, the placement vocabulary, the
-restart procedure, the verification protocol — so the prompts below
+mechanics — file paths, the MCP URL, the area-and-room conventions,
+the restart procedure, the verification protocol — so the prompts below
 can stay focused on *what* you want, not *how* to do it.
 
 > "Read `AGENTS.md` so you have the conventions for this repo,

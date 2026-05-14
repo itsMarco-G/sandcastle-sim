@@ -185,6 +185,5 @@ returns.
 ## See also
 
 - [`your-devices.md`](your-devices.md) — adding and moving devices.
-- [`floorplan.md`](floorplan.md) — schema reference, vocabulary,
-  persistence model.
+- [`floorplan.md`](floorplan.md) — schema and persistence reference.
 - [`AGENTS.md`](../AGENTS.md) — the agent's runbook for both modes.
