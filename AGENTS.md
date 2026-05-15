@@ -149,11 +149,12 @@ clearly stated reason.
 ## Customising the user's home
 
 This is the runbook for when **the user** (not a developer) asks you
-to change something about their home — move a device, add a light,
-swap in a backdrop image, etc. The user-facing walkthrough is
-[`docs/your-devices.md`](docs/your-devices.md); this section is your
-internal mechanics. Their prompts will be terse and natural ("move
-the kitchen light south") — you fill in the procedure.
+to change something about their home — move a device between rooms,
+add a light, rename a room heading, etc. The user-facing walkthrough
+is [`docs/your-devices.md`](docs/your-devices.md); this section is
+your internal mechanics. Their prompts will be terse and natural
+("move the kitchen light into the living room") — you fill in the
+procedure.
 
 ### Two storage locations, two roles
 
@@ -190,19 +191,35 @@ The MCP server is the source of truth — entity ids, areas,
 protocols. Don't read the floor-plan JSON for inventory; that's
 positioning data, not the live state.
 
-### Move / re-place a device on the floor plan
+### Move a device to a different room
 
-1. Edit `<workdir>/.sandcastle/floorplan.json`. The placement
-   vocabulary (north/south/east/west/center/swap/etc.) is documented
-   in [`docs/floorplan.md`](docs/floorplan.md) §3 — read it once at
-   session start so you can translate user intent without
-   reinventing the mapping.
-2. Validate by reloading the file:
+The cards view groups devices by their `area`; the bundled-demo SVG
+view also uses `area` to choose which room rectangle to draw the
+icon inside. Either way the change is the same.
+
+1. Edit `<workdir>/.sandcastle/floorplan.json`. Change the device's
+   `area` to the new room key. The key must exist in the file's
+   `rooms` dict.
+   - For the **cards view** (workdir copy active — prod-live,
+     prod-digital-twin, customised demo), nothing else needs to
+     change. The device's section in the GUI moves.
+   - For the **SVG view** (bundled seed active), also pick fresh
+     room-local `x`/`y` inside the new room's rectangle, or run
+     `sandcastle-sim floorplan auto --force` to let the placer
+     decide.
+2. Validate by reloading:
    `python -c "from sandcastle_sim.floorplan import load_floorplan, resolve_floorplan_path; load_floorplan(resolve_floorplan_path())"`.
-   The validator catches out-of-room positions and unknown areas.
+   The validator catches unknown areas and out-of-room positions.
 3. **Tell the user to hard-refresh** the GUI at
-   `http://localhost:8766` (Ctrl+Shift+R / Cmd+Shift+R). Floor-plan
-   changes are config-only; no restart needed.
+   `http://localhost:8766` (Ctrl+Shift+R / Cmd+Shift+R). Config-only
+   changes; no restart needed.
+
+### Rename a room heading
+
+The display label is `rooms.<key>.name`. Edit it; don't touch the
+key itself — that's HA's area registry identifier and renaming it
+ripples through topology + every device. Hard-refresh after the
+edit.
 
 ### Add a new device *instance* (light, sensor, switch, ...)
 
@@ -229,69 +246,15 @@ See [`docs/extending-the-simulator.md`](docs/extending-the-simulator.md).
 Direct the user to that doc; this is a developer flow, not a
 customisation flow.
 
-### Swap in a floor-plan backdrop (image or generated SVG)
-
-The user-facing walkthrough is
-[`docs/your-floorplan.md`](docs/your-floorplan.md). Two flavours
-share one mechanism:
-
-- **User-supplied image (Path B).** They drop a PNG/JPG/SVG floor
-  plan into `.sandcastle/images/` and point you at it.
-- **Agent-generated sketch (Path A).** The user describes their
-  home in words; you compose a small SVG (labelled rectangles,
-  no furniture detail), save it to `.sandcastle/images/`, and use
-  it as the backdrop. Reuse the existing room *keys* (`bedroom`,
-  `kitchen`, etc.) even if the user's home has a different layout
-  — only `name` changes.
-
-Procedure for both:
-
-1. **Image location.** The canonical home is
-   `<workdir>/.sandcastle/images/<filename>`. The user typically
-   drops a fresh image into the project directory (project root
-   or a subdirectory they name); your job is to **move** it from
-   there into `<workdir>/.sandcastle/images/` before referencing
-   it. Don't expect the user to know or use that path themselves.
-   For Path A (you generate the SVG yourself), write it directly
-   into the canonical location.
-2. **Read the image.** Use vision to identify room boundaries and the
-   image's pixel dimensions.
-3. **Edit `<workdir>/.sandcastle/floorplan.json`:**
-   - Set `backdrop` to the filename only (no path) — the
-     control server serves files from `images/` at `/images/<name>`.
-   - Set `viewbox` to `[0, 0, width, height]` matching the image.
-   - Reshape `rooms` rectangles to align with the visible rooms.
-   - Update each device's room-local `x`, `y` so they still land
-     inside their (new) room rectangle. The validator rejects
-     out-of-room positions; if the user's image has very different
-     proportions, run `sandcastle-sim floorplan auto --force` to
-     re-place everything from deterministic priors.
-4. **Critical: keep existing room *keys* unchanged.** A key like
-   `bedroom` is what HA's area registry, `topology.json`, and
-   `list_devices` all use. Renaming the key triggers a multi-layer
-   refactor that's out of scope for this flow. The user's preferred
-   display label goes in the room's `name` field — `"name": "Master
-   Bedroom"` is fine while the key stays `"bedroom"`. If their image
-   has rooms the demo doesn't (a study, a balcony), keep using the
-   nearest existing key (`bedroom_2` for a study) and change `name`.
-5. **Tell the user to hard-refresh.** The GUI skips the JS-drawn
-   walls/furniture/tints when `backdrop` is set and renders the
-   image as the floor instead.
-6. **Set up an iteration loop.** Your first pass is a draft. Tell
-   the user: "compare with the image and tell me what's off — I'll
-   nudge specific rooms or devices." Use the standard placement
-   vocabulary from `docs/floorplan.md` §3.
-
 ### Always report what you did and how to verify
 
 End every customisation turn with two beats:
 
 1. **What changed.** A short summary naming each file you created
-   or modified, plus where any moved/generated assets ended up.
-   Example: *"Created `.sandcastle/images/my_home.svg`, updated
-   `.sandcastle/floorplan.json` (`backdrop`, `viewbox`, all six
-   room rects)."* Don't make the user grep their filesystem to
-   figure out the new state.
+   or modified. Example: *"Updated `.sandcastle/floorplan.json`:
+   `light.kitchen_counter` moved from `kitchen` to `living_room`."*
+   Don't make the user grep their filesystem to figure out the new
+   state.
 2. **What to do next.** A clear "verify like this" line:
 
    - Floor-plan-only edit → "Hard-refresh the browser at

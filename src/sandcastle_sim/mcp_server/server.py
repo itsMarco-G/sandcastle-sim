@@ -299,12 +299,7 @@ mcp = FastMCP(
 
 @mcp.tool()
 async def list_areas() -> Dict[str, Any]:
-    """Return every area (room) defined in the home.
-
-    Call this when the user asks 'what rooms do I have' or you need
-    to disambiguate which room a device is in. Cheap; safe to call
-    eagerly.
-    """
+    """List the rooms/areas defined in the home."""
     ha = await _get_ha()
     areas = await ha.list_areas()
     return {
@@ -320,27 +315,10 @@ async def list_devices(
     area: Optional[str] = None,
     domain: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """List the devices in the home.
+    """List devices with optional area/domain filters.
 
-    Use this whenever you need to know what exists, what state it's
-    in, or which entity_id corresponds to a friendly name like
-    'kitchen light'. Filter by ``area`` or ``domain`` to keep results
-    focused. Always call this before a control tool if you're unsure
-    of the exact entity_id.
-
-    Areas in this home: ``living_room``, ``kitchen``, ``hallway``,
-    ``bedroom`` (master), ``bedroom_2`` (second bedroom), ``bathroom``.
-
-    IMPORTANT — generic plural requests:
-    When the user says "the bedrooms", "bedroom lights", "all the
-    bedroom lights", "all bedrooms", or similar plural forms, they
-    almost always mean BOTH ``bedroom`` and ``bedroom_2``. For these
-    queries, omit the ``area`` filter (or call this tool twice, once
-    per area) so you find lights in both rooms, then act on them all.
-    Only use a single area filter when the user specifies "the
-    master bedroom" / "the main bedroom" (= ``bedroom``) or
-    "bedroom 2" / "the spare bedroom" / "the kid's room" / "the
-    second bedroom" (= ``bedroom_2``).
+    Call before a control tool to look up entity_ids by friendly name.
+    For plural area names ("bedrooms"), omit `area` or call twice.
     """
     ha = await _get_ha()
     states, entities_by_id, devices_by_id = await _gather_registries(ha)
@@ -377,12 +355,7 @@ async def list_devices(
 
 @mcp.tool()
 async def get_device_state(entity_id: str) -> Dict[str, Any]:
-    """Read the current state of a single device.
-
-    Useful after a control action to confirm it took effect, or when
-    the user asks about one specific thing. For multi-device queries
-    use ``list_devices``.
-    """
+    """Read one device's current state by entity_id."""
     if not entity_id:
         return {"error": "entity_id is required"}
     ha = await _get_ha()
@@ -427,29 +400,12 @@ async def turn_on(
     brightness: Optional[int] = None,
     rgb_color: Optional[List[int]] = None,
 ) -> Dict[str, Any]:
-    """Turn on a single light or switch.
+    """Turn on a light or switch.
 
-    Scope: ``light.*`` and ``switch.*`` ENTITIES ONLY. For other
-    domains use the matching tool — picking ``turn_on`` for these
-    is a mistake:
-      * Thermostat (heating, cooling, temperature, "warmer",
-        "cooler", "lowest setting") -> ``set_climate``
-      * Locks ("lock", "unlock", "secure the door") -> ``lock`` /
-        ``unlock``
-      * Blinds / curtains / covers ("open the blind", "close the
-        curtains") -> ``set_cover_position``
-      * Vacuum ("start cleaning", "send the robot") ->
-        ``vacuum_control``
-
-    ``entity_id`` MUST be an exact ID such as ``light.kitchen_counter``
-    or ``switch.coffee_machine`` — never a friendly name like
-    "kitchen light". If you are not 100% sure of the entity_id, call
-    ``list_devices`` first and pick the right one. Pass ONE entity
-    per call; for multiple devices, call this tool once per entity.
-
-    For lights, you can optionally set ``brightness`` (0-255) and
-    ``rgb_color`` ([R, G, B], 0-255 each, RGB lights only).
-    Returns the resulting state of the entity.
+    Lights/switches only — locks use `lock`, blinds `set_cover_position`,
+    thermostat `set_climate`, vacuum `vacuum_control`. Pass an exact
+    entity_id (e.g. `light.kitchen_counter`), one per call. For lights,
+    optional brightness (0-255) and rgb_color [R,G,B].
     """
     if not entity_id:
         return {"error": "entity_id is required"}
@@ -492,14 +448,7 @@ async def turn_on(
 
 @mcp.tool()
 async def turn_off(entity_id: str) -> Dict[str, Any]:
-    """Turn off a light or switch.
-
-    ``entity_id`` MUST be an exact ID such as ``light.kitchen_counter``,
-    not a friendly name. If unsure, call ``list_devices`` first.
-
-    Same domain rules as ``turn_on``: locks/blinds/thermostat use
-    their own tools.
-    """
+    """Turn off a light or switch (same domain rules as turn_on)."""
     if not entity_id:
         return {"error": "entity_id is required"}
     domain = _domain(entity_id)
@@ -522,13 +471,7 @@ async def turn_off(entity_id: str) -> Dict[str, Any]:
 
 @mcp.tool()
 async def lock(entity_id: str) -> Dict[str, Any]:
-    """Lock a smart lock.
-
-    ``entity_id`` MUST be an exact lock entity ID such as
-    ``lock.front_door``. Use ``list_devices(domain='lock')`` if
-    unsure. Returns the resulting state (``locked`` / ``locking`` /
-    ``jammed``).
-    """
+    """Lock a smart lock by exact lock.* entity_id."""
     if not entity_id:
         return {"error": "entity_id is required"}
     if _domain(entity_id) != "lock":
@@ -545,11 +488,9 @@ async def lock(entity_id: str) -> Dict[str, Any]:
 
 @mcp.tool()
 async def unlock(entity_id: str) -> Dict[str, Any]:
-    """Unlock a smart lock.
+    """Unlock a smart lock by exact lock.* entity_id.
 
-    ``entity_id`` MUST be an exact lock entity ID. Confirm with the
-    user first if the request is ambiguous — unlocking a door is a
-    security-sensitive action.
+    Security-sensitive — confirm with the user if ambiguous.
     """
     if not entity_id:
         return {"error": "entity_id is required"}
@@ -567,11 +508,10 @@ async def unlock(entity_id: str) -> Dict[str, Any]:
 
 @mcp.tool()
 async def set_cover_position(entity_id: str, position: int) -> Dict[str, Any]:
-    """Move a blind / cover to a position from 0 (closed) to 100 (open).
+    """Move a blind/cover to position 0 (closed) to 100 (open).
 
-    ``entity_id`` MUST be an exact cover entity ID. Animation takes
-    a few seconds; the returned state may be ``opening`` /
-    ``closing`` until the simulator finishes the move.
+    Exact cover.* entity_id. State may be `opening`/`closing` until
+    the move completes.
     """
     if not entity_id:
         return {"error": "entity_id is required"}
@@ -598,25 +538,11 @@ async def set_climate(
     temperature: Optional[float] = None,
     hvac_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Set the thermostat — temperature (°C) and/or HVAC mode.
+    """Set thermostat temperature (°C) and/or hvac_mode.
 
-    THIS is the right tool for ANY temperature, heating, cooling, or
-    HVAC-related request. Examples that all map here:
-      * "set the temperature to 22"
-      * "make it warmer / cooler / hotter / colder"
-      * "lower the temperature to the lowest setting"
-      * "turn on the heat" / "turn on the AC"
-      * "set the thermostat to auto"
-
-    Do NOT pick ``turn_on`` / ``turn_off`` for thermostat requests —
-    those are for lights and switches only.
-
-    ``entity_id`` is ``climate.home_thermostat`` for this demo.
-    ``hvac_mode`` accepts ``heat`` / ``cool`` / ``auto`` / ``off``.
-    Temperature range supported by this thermostat is 7-35 °C; for
-    "lowest setting" pass ``temperature: 7``, for "highest" pass
-    ``temperature: 35``. At least one of ``temperature`` /
-    ``hvac_mode`` must be provided.
+    Use for any temperature/heating/cooling/HVAC request — NOT turn_on.
+    `hvac_mode`: heat | cool | auto | off. Temperature range 7-35 °C.
+    At least one of temperature/hvac_mode required.
     """
     if not entity_id:
         return {"error": "entity_id is required"}
@@ -656,14 +582,10 @@ async def vacuum_control(
     action: str,
     area: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Control the robot vacuum.
+    """Control a robot vacuum.
 
-    ``entity_id`` is typically ``vacuum.robot_vacuum``. Actions:
-    ``start``, ``pause``, ``stop``, ``return_to_base``,
-    ``clean_room`` (also requires ``area``, e.g. ``"kitchen"``).
-    The vacuum's current room is reported separately as
-    ``sensor.vacuum_current_room`` because HA's MQTT vacuum
-    integration doesn't surface arbitrary attributes.
+    Actions: start, pause, stop, return_to_base, clean_room (needs
+    `area`). Current room reported via sensor.vacuum_current_room.
     """
     if not entity_id:
         return {"error": "entity_id is required"}
@@ -700,15 +622,10 @@ async def set_light(
     rgb_color: Optional[List[int]] = None,
     color_temp_kelvin: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Adjust a light's brightness or color without toggling on/off.
+    """Adjust a light's brightness or color without an on/off toggle.
 
-    ``entity_id`` MUST be an exact light ID such as
-    ``light.kitchen_counter``. If unsure, call ``list_devices`` first.
-
-    If the light is off, this turns it on at the new setting. Pick
-    this over ``turn_on`` when the user asks for a change in level
-    or color, not a state change. At least one of ``brightness``,
-    ``rgb_color``, ``color_temp_kelvin`` must be provided.
+    If off, this turns it on at the new setting. At least one of
+    brightness (0-255), rgb_color [R,G,B], color_temp_kelvin required.
     """
     if not entity_id:
         return {"error": "entity_id is required"}
@@ -817,23 +734,9 @@ def _scene_entity_id(scene_id: str) -> str:
 
 @mcp.tool()
 async def apply_scene(scene_id: str) -> Dict[str, Any]:
-    """Apply a saved scene by name.
+    """Apply a saved scene by name (slug or full scene.* entity_id).
 
-    Scenes are named multi-device states stored either in HA
-    (curated scenes from scenes.yaml — always available) or in HA's
-    runtime memory (created via ``save_scene`` during a session).
-
-    Use this whenever the user references a scene by name: "movie
-    night", "cozy bedroom", "morning kitchen", "goodnight", or any
-    scene the user has saved earlier. ``scene_id`` accepts either
-    a slug (``movie_night``) or the full entity_id
-    (``scene.movie_night``); friendly forms like "Movie Night" are
-    also slugified automatically.
-
-    For one-shot multi-device control without saving a scene, use
-    ``apply_states`` instead.
-
-    Returns the scene's resulting state, or ``{"error": "..."}``.
+    For one-shot multi-device control without saving, use apply_states.
     """
     eid = _scene_entity_id(scene_id)
     if not eid:
@@ -852,28 +755,12 @@ async def apply_scene(scene_id: str) -> Dict[str, Any]:
 
 @mcp.tool()
 async def apply_states(entities: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """Apply a one-shot collection of entity states atomically.
+    """Apply a one-shot dict of entity_id -> state payload atomically.
 
-    Use this for "set the kitchen for cooking" / "make it cozy in
-    here" style requests where the user wants a multi-device
-    change but isn't asking to save the configuration as a named
-    scene. Equivalent to HA's ``scene.apply`` service.
-
-    ``entities`` is a dict mapping entity_id to a state payload:
-
-        {
-          "light.kitchen_counter": {"state": "on", "brightness": 240},
-          "switch.coffee_machine": {"state": "on"},
-          "cover.living_room_blind": {"state": "open", "current_position": 80}
-        }
-
-    All states apply together (HA orchestrates the parallel writes).
-    No scene is registered — fire-and-forget. This is the fastest
-    path for multi-device control: one tool call instead of N
-    separate turn_on / set_light / set_cover_position calls.
-
-    Returns ``{"applied": <count>, "entities": [...]}`` or
-    ``{"error": "..."}``.
+    Faster than N separate calls for multi-device changes; no scene
+    is saved. Example:
+      {"light.kitchen_counter": {"state": "on", "brightness": 240},
+       "switch.coffee_machine": {"state": "on"}}
     """
     if not isinstance(entities, dict) or not entities:
         return {"error": "entities must be a non-empty object"}
@@ -909,34 +796,12 @@ async def save_scene(
 ) -> Dict[str, Any]:
     """Save a new scene by name.
 
-    Three calling modes:
-
-    * **Snapshot the current state** (most common): call with just
-      ``scene_id``. Captures the current state of every user-facing
-      device (lights, switches, locks, blinds, thermostat) into the
-      scene. Use this when the user says "save this as movie night"
-      / "save the current setup as evening" / "remember this as my
-      cooking scene" — the user means "whatever is on right now".
-
-    * **Snapshot specific entities**: pass ``snapshot_entities``
-      as a list of entity_ids. Same mechanism, but limited scope.
-      Use when the user says "save just the bedroom lights as cozy".
-
-    * **Explicit states**: pass ``entities`` as a dict of
-      entity_id -> state payload. Use when describing a scene from
-      scratch ("create a scene called Bright with all lights at 100%").
-
-    Provide at most one of ``entities`` / ``snapshot_entities``.
-    Omitting both triggers the default snapshot-everything mode.
-
-    Scenes saved via this tool are transient: they're registered
-    in HA's runtime and survive within the session but are lost on
-    HA restart. Curated permanent scenes live in
-    ``ha-config/scenes.yaml``.
-
-    ``scene_id`` is slugified — "Movie Night" becomes "movie_night".
-
-    Returns the resulting scene state.
+    Three modes:
+      - default: snapshot every user-facing device's current state
+      - `snapshot_entities` list: snapshot only those entity_ids
+      - `entities` dict: explicit entity_id -> state payload
+    Pass at most one of entities/snapshot_entities. Scenes saved
+    here are transient (lost on HA restart).
     """
     eid = _scene_entity_id(scene_id)
     if not eid:
@@ -984,12 +849,7 @@ async def save_scene(
 
 @mcp.tool()
 async def delete_scene(scene_id: str) -> Dict[str, Any]:
-    """Remove a saved scene by name.
-
-    Works on transient scenes (those created via ``save_scene``)
-    and on the curated scenes loaded from scenes.yaml. After
-    deletion the scene is no longer available to ``apply_scene``.
-    """
+    """Remove a saved scene by name (slug or scene.* entity_id)."""
     eid = _scene_entity_id(scene_id)
     if not eid:
         return {"error": "scene_id is required"}
@@ -1016,22 +876,11 @@ async def list_recent_events(
     since: Optional[str] = None,
     kinds: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """List recent significant home events.
+    """Recent significant events: doors/windows, leak, smoke, locks, vacuum.
 
-    Use this tool when the user asks "what happened", "any activity",
-    "anything new", "did the door open", etc. The buffer holds the
-    most recent transitions on doors, windows, the leak sensor, the
-    smoke detector, locks, and the vacuum (motion sensors are
-    intentionally excluded — they fire too often to be useful as
-    alerts).
-
-    Returns up to ``limit`` events newest-first. Filters:
-    ``since`` (ISO 8601 timestamp; only events after that time) and
-    ``kinds`` (list of: contact_open, contact_close, leak, smoke,
-    lock_changed, vacuum_state).
-
-    Each event has: kind, entity_id, friendly_name, area, state,
-    previous_state, timestamp (ISO 8601 UTC).
+    Newest-first up to `limit`. Filters: `since` (ISO 8601), `kinds`
+    (contact_open, contact_close, leak, smoke, lock_changed,
+    vacuum_state). Motion is intentionally excluded.
     """
     # Lazy-subscribe: if HA WS dropped at some point and reconnected,
     # we may not be subscribed any more. Cheap no-op when already

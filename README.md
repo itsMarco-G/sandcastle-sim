@@ -145,9 +145,21 @@ When you're done, `sandcastle-sim stop` brings the simulator down cleanly.
 Short coding-agent-driven walkthroughs make the sandbox yours. Paste each prompt into Claude Code / Cursor / Codex / Copilot in the project root.
 
 - [docs/your-devices.md](docs/your-devices.md): tour the stack, move devices, add new ones
-- [docs/your-floorplan.md](docs/your-floorplan.md): replace the blueprint with your real home (image or agent-sketched)
+- [docs/your-floorplan.md](docs/your-floorplan.md): how the GUI groups your devices by room (cards view for customised setups)
 - [docs/integrating-your-agent.md](docs/integrating-your-agent.md): connect any MCP-speaking agent (the most common next step for agent developers)
 - Connect cloud models: architecturally supported, not yet wired up in this preview
+
+## Modes
+
+Sandcastle has three modes for where the agent's tool calls land:
+
+| Mode | What the agent talks to | When to use |
+| --- | --- | --- |
+| **demo** (default) | Simulated devices in Docker HA | Learning, evals, no real home yet |
+| **digital-twin** (`sandcastle-sim prod-digital-twin`) | Docker HA mirroring your real HA's inventory | Iterating against your home's shape, risk-free |
+| **live** (`sandcastle-sim prod-live`) | Your real Home Assistant | Driving real devices |
+
+Twin and live both need `sandcastle-sim prod onboard` first. Live mode forwards tool calls to real HA but the planned safety-guard stack isn't fully wired yet — fine for hands-on use against safe devices, not yet recommended for unattended agents. Lifecycle, `prod-sync`, and the current status of each layer in [docs/modes.md](docs/modes.md).
 
 ## Read more
 
@@ -156,9 +168,10 @@ Short coding-agent-driven walkthroughs make the sandbox yours. Paste each prompt
 - [docs/tool-contract.md](docs/tool-contract.md): full MCP tool surface
 - [docs/integrating-your-agent.md](docs/integrating-your-agent.md): connect any MCP-speaking agent
 - [docs/your-devices.md](docs/your-devices.md): customise the devices in your home
-- [docs/your-floorplan.md](docs/your-floorplan.md): customise the floor plan with a sketch or image
-- [docs/floorplan.md](docs/floorplan.md): floor-plan schema, vocabulary, persistence reference
+- [docs/your-floorplan.md](docs/your-floorplan.md): how the GUI groups your devices by room (cards view for customised setups)
+- [docs/floorplan.md](docs/floorplan.md): floor-plan schema and persistence reference
 - [docs/extending-the-simulator.md](docs/extending-the-simulator.md): add new device classes, MCP tools, scenes
+- [docs/modes.md](docs/modes.md): demo / digital-twin / live — what each mode reaches, switch lifecycle, current state of the safety stack
 - [docs/hardware.md](docs/hardware.md): Mac, Linux, Pi 4/5 sizing notes
 - [docs/adding-matter.md](docs/adding-matter.md): swap in real Matter hardware
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to contribute

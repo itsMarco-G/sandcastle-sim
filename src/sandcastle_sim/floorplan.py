@@ -50,7 +50,7 @@ class FloorplanError(ValueError):
 # The active file is the workdir copy when present, the seed otherwise.
 
 
-def _seed_floorplan_path() -> Path:
+def seed_floorplan_path() -> Path:
     """Path to the bundled-default floorplan.json inside the package."""
     p = resources.files("sandcastle_sim").joinpath(
         "data", "seeds", "floorplan.json"
@@ -85,7 +85,7 @@ def resolve_floorplan_path(workdir: Optional[Path] = None) -> Path:
         wd = _state_dir(workdir) / "floorplan.json"
         if wd.is_file():
             return wd
-    return _seed_floorplan_path()
+    return seed_floorplan_path()
 
 
 def resolve_images_dir(workdir: Optional[Path] = None) -> Optional[Path]:
@@ -115,7 +115,7 @@ def seed_workdir(workdir: Path) -> Dict[str, Any]:
 
     summary: Dict[str, Any] = {"created": [], "kept": []}
     for name, src in (
-        ("floorplan.json", _seed_floorplan_path()),
+        ("floorplan.json", seed_floorplan_path()),
         ("topology.json",  _seed_topology_path()),
     ):
         dst = state / name
@@ -189,8 +189,12 @@ def _place_cover(rw: int, rh: int, idx: int, total: int) -> Tuple[int, int]:
 
 
 def _place_switch(rw: int, rh: int, idx: int, total: int) -> Tuple[int, int]:
-    # Generic switch: near a side wall, mid-height.
-    return MARGIN + 80 + idx * 80, max(MARGIN, rh // 3)
+    # Generic switch: spread horizontally at mid-height. Earlier
+    # versions used a fixed 80px stride which overflowed any room
+    # narrower than 30 + 80 + (total-1)*80 — common once a real
+    # smart plug (which HA exposes as 4 switch entities) is mirrored
+    # into a small kitchen.
+    return _spread_x(rw, idx, total), max(MARGIN, rh // 3)
 
 
 def _place_default(rw: int, rh: int, idx: int, total: int) -> Tuple[int, int]:
@@ -329,10 +333,15 @@ def auto_layout(
         # Stable order so re-runs produce identical output.
         entries.sort(key=lambda e: e["entity_id"])
 
-        # Whole-home types: emit without x/y.
+        # Whole-home types: emit without x/y. Force area=None so the
+        # validator's whole-home skip applies even when HA assigned an
+        # area (e.g. a TP-Link plug's power sensor pulled into kitchen).
         if area is None or dtype in WHOLE_HOME_TYPES:
             for e in entries:
-                out[e["entity_id"]] = {"area": area, "type": dtype}
+                out[e["entity_id"]] = {
+                    "area": None if dtype in WHOLE_HOME_TYPES else area,
+                    "type": dtype,
+                }
             continue
 
         if area not in rooms:

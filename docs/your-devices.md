@@ -6,9 +6,8 @@ a stylised blueprint floor plan. This walkthrough is how you make
 the *devices* yours: tour what's there, move things around, and add
 your own.
 
-For customising the floor plan itself (rooms, layout, swapping in
-an image of your real home), see
-[`your-floorplan.md`](your-floorplan.md).
+For how the GUI groups your devices by room (and renaming room
+headings), see [`your-floorplan.md`](your-floorplan.md).
 
 The pattern is "**ask your coding agent, verify in the browser**":
 each task below is a prompt you paste into Claude Code / Cursor /
@@ -47,8 +46,8 @@ clicks. That's the home you're about to customise.
 
 Open your coding agent in the project root. **First thing to do: ask
 it to read [`AGENTS.md`](../AGENTS.md).** That file contains the
-mechanics — file paths, the MCP URL, the placement vocabulary, the
-restart procedure, the verification protocol — so the prompts below
+mechanics — file paths, the MCP URL, the area-and-room conventions,
+the restart procedure, the verification protocol — so the prompts below
 can stay focused on *what* you want, not *how* to do it.
 
 > "Read `AGENTS.md` so you have the conventions for this repo,
@@ -85,37 +84,31 @@ Anything it claims about your home, you can verify with
 
 ---
 
-## Task 2 — Move a device on the floor plan
+## Task 2 — Move a device to a different room
 
-The floor plan's layout (rooms + per-device coordinates) lives in
-a single JSON file. Editing it is a config change, not code — no
-restart needed.
+Where a device appears in the GUI is driven by its `area`. Change
+the area and it moves — whether you're seeing the bundled demo's
+SVG floor plan or the cards view for a customised setup.
 
 **Prompt:**
 
-> Move the kitchen counter light to the south wall of the kitchen.
+> Move the kitchen counter light into the living room.
 
 **What you should see:**
 
-- The agent edits exactly one entry in `<workdir>/.sandcastle/floorplan.json`.
-  The kitchen counter light's `y` becomes ~240 (kitchen height is 270).
+- The agent edits exactly one entry in
+  `<workdir>/.sandcastle/floorplan.json`: the kitchen counter
+  light's `area` becomes `living_room`. (For the cards view that's
+  the whole change; for the SVG view it also picks fresh `x`/`y`
+  inside the living-room rectangle.)
 - Agent validates the file, then tells you to hard-refresh the
   browser (**Ctrl+Shift+R** / **Cmd+Shift+R**). The light has
-  moved south.
+  moved.
 
-**Try a free-form follow-up:**
-
-> Centre the kitchen window contact horizontally, and move the
-> coffee machine next to where the counter light used to be.
-
-Two more single-line edits, one refresh, both moved.
-
-**What you've learned:** floor-plan layout is data the agent edits
-without touching any rendering code. Vocabulary like "south wall,"
-"swap," "next to" is documented in `AGENTS.md` and `docs/floorplan.md`
-— the agent maps your words to coordinates. The validator catches
-mistakes; try *"move the coffee machine to (-99, -99)"* and the
-agent (or the validator) refuses with a clear error.
+**What you've learned:** room membership is a single `area` field;
+the GUI groups (cards) or paints (SVG) on top of it. The validator
+catches typos; try *"move it into the conservatory"* with no such
+room and you'll get a clear error.
 
 ---
 
@@ -184,10 +177,9 @@ From here:
   `quick.yaml`. Add a sixth case that uses your new bathroom light:
   saves you from regressions when you change the agent's prompts or
   models.
-- **Use your real floor plan as the GUI background.**
-  [`your-floorplan.md`](your-floorplan.md) walks through swapping
-  in an image of your actual home. Same agent-driven pattern, one
-  task, ~10 minutes.
+- **Reshape the GUI around your rooms.**
+  [`your-floorplan.md`](your-floorplan.md) walks through renaming
+  room headings and reassigning devices for the cards view.
 - **Plug in a real device.** [`adding-matter.md`](adding-matter.md)
   is the runbook. The `floorplan auto` flow you just used places it
   for you once HA has commissioned it.
@@ -210,8 +202,8 @@ From here:
 
 - [`AGENTS.md`](../AGENTS.md) — coding-agent orientation for the
   whole repo.
-- [`docs/floorplan.md`](floorplan.md) — schema + agent vocabulary
-  for floor-plan edits.
+- [`docs/floorplan.md`](floorplan.md) — schema and persistence
+  reference.
 - [`docs/extending-the-simulator.md`](extending-the-simulator.md) —
   full reference for adding device types, MCP tools, scenes, events.
 - [`docs/architecture.md`](architecture.md) — what runs where and

@@ -1,26 +1,28 @@
-# Use your own floor plan
+# Your home in the GUI
 
-Companion to [`your-devices.md`](your-devices.md). That doc was about
-*what's in* your home (devices). This is about *how it's shaped*:
-replacing the bundled six-room blueprint with an image of your real
-home, or a sketch the agent generates from your description.
+Companion to [`your-devices.md`](your-devices.md). That doc was
+about *what's in* your home (devices). This is about *how the GUI
+groups them*: the room headings, friendly names, and which device
+lands under which heading.
 
-By the end you'll have a GUI floor plan that looks like *your* home,
-with your devices placed on top. Two paths to get there:
+By the end of this walkthrough your GUI will show one section per
+room in your home, with your devices grouped under each — every
+card labelled and live-clickable.
 
-- **Path A — Sketch from a description.** You don't have a floor
-  plan image; you just describe your home in words. The agent
-  generates a simple SVG floor plan and uses it as the GUI
-  backdrop. Quick, schematic, ~5 minutes.
-- **Path B — Drop in your real image.** You have a floor plan
-  (real-estate listing PNG, architect drawing, hand sketch, vacuum
-  map, etc.). The agent uses it as the GUI backdrop and aligns
-  rooms to what it sees. Realistic, ~5–10 minutes plus a couple of
-  iteration rounds.
+## Two GUI views, picked automatically
 
-Pick one. They both edit the same file (`<workdir>/.sandcastle/floorplan.json`)
-and both produce a persistent customised home. You can switch between
-them later by re-running the other path.
+The GUI has two layouts. You don't pick — it picks based on which
+floor plan you're running:
+
+| Setup | View | Why |
+| --- | --- | --- |
+| Bundled demo (six curated rooms) | **Floor plan** — SVG, walls and furniture drawn | The demo's layout is fixed, so a pretty plan is worth the effort |
+| `prod-live`, `prod-digital-twin`, or any customised setup | **Cards** — one section per room, devices in a wrap-grid | Real homes have ten to forty devices and arbitrary areas; a card grid scales without a spatial design pass |
+
+This walkthrough only covers the **cards view** — what you'll see
+the moment you switch out of the bundled demo. A nicer customised
+floor-plan rendering may return later as an explicit opt-in; for
+now, customised setups always render as cards.
 
 ---
 
@@ -34,141 +36,137 @@ Same as `your-devices.md`:
 - The customise-your-devices walkthrough done at least once (so you
   know the prompt-and-refresh rhythm).
 
-Plus, for **Path B**, an image of your floor plan in PNG / JPG / SVG.
-What works:
+You're already in a customised mode if any of these are true:
 
-| Works as a backdrop | Doesn't work |
-| --- | --- |
-| Real-estate listing floor plan | A photo of a room |
-| Architect drawing | A 3D rendering at an angle |
-| Hand sketch (top-down) | A panorama |
-| Roborock / robot vacuum map | A satellite image with no rooms |
-| Inkscape / Figma export | |
+- You're on `prod-live` or `prod-digital-twin` (run `sandcastle-sim status`
+  to check the active mode).
+- `<workdir>/.sandcastle/floorplan.json` exists.
 
-If your image isn't a top-down floor plan, the agent can render it
-as a backdrop but the rooms won't make sense — go with Path A
-instead.
+If you're still on the bundled demo, switch to `prod-digital-twin`
+first (see [`prod-onboarding.md`](prod-onboarding.md)) — the rest
+of this doc assumes you're seeing the cards view.
 
 ---
 
-## Path A — Sketch from a description
+## What you control
 
-Use this path when you don't have a floor plan image. Describe
-your home in words; the agent generates a simple sketch and uses
-it as the GUI background.
+The cards view reads `<workdir>/.sandcastle/floorplan.json` and the
+HA entity registry. Three things you can tune:
 
-**Prompt:**
+1. **Which rooms appear** — every distinct `area` referenced by a
+   device becomes a section. Devices with no area land in the
+   trailing whole-home strip (climate, vacuum, power).
+2. **Each room's heading** — `rooms.<key>.name` is the display
+   label. The `<key>` itself stays stable (HA's area registry uses
+   it); the display can be anything.
+3. **Which device goes where** — every device's `area` field
+   chooses its section.
 
-> Sketch a floor plan for my home and use it as the GUI background.
-> My home is a 1-bedroom apartment: combined kitchen and living
-> area, a bedroom, a bathroom, and a small hallway. Tell me what
-> you did and when to refresh.
-
-(Tweak the description to match your home — bedrooms, whether
-kitchen and living are separate, whether you have a study, etc.
-The agent draws what you described.)
-
-**What you should see:**
-
-The agent reports back, naming the SVG it created, the file it
-edited, and your refresh cue. After the hard-refresh: the bundled
-blueprint is gone; your home's schematic is in its place; your
-devices land in their new rooms.
+You do **not** need to position devices spatially. Room rectangles
+(`x`/`y`/`w`/`h`) are still validated for backwards compatibility,
+but the cards view ignores them. Use whatever values
+`sandcastle-sim floorplan auto` writes.
 
 ---
 
-## Path B — Use your real floor plan image
+## Re-laying out
 
-Use this path when you already have a floor plan (real-estate
-listing PNG, architect drawing, vacuum map, etc.) you'd like as
-the GUI background.
+For `prod-live` and `prod-digital-twin`, HA is the source of truth
+for areas. When you add a device in HA, assign it to an area there
+first, then mirror into the twin or refresh the live view:
 
-**Step 1.** Save a floor plan image in your project directory —
-e.g., `my_apartment.png` in the project root. Your coding agent
-needs read access to it, and the project directory is where it has
-that.
+```sh
+# Twin: sync new real-HA devices into the twin topology
+sandcastle-sim prod-sync
 
-**Step 2.** Prompt your agent:
+# Either mode: redo device → area mapping from the live entity list
+sandcastle-sim floorplan auto --force
+```
 
-> Use the image `my_apartment.png` as my floor plan and set it as
-> the GUI background. Tell me what you did and when to refresh.
+`--force` re-runs the placement for every device, including ones
+already in `floorplan.json`. Without it, only new devices get
+placed — handy when you're nudging a single addition without
+disturbing what you already have.
 
-(Replace the filename with whatever you saved.)
-
-**What you should see:**
-
-The agent will move the image into the right place inside the
-project, edit `.sandcastle/floorplan.json` to reference it, and
-report back: where it placed the file, what it edited, and your
-refresh cue (`http://localhost:8766`, **Ctrl+Shift+R** /
-**Cmd+Shift+R**). After the refresh: the JS-drawn blueprint
-disappears and your image takes its place. Devices render on top
-in their (re-)laid-out positions.
+Refresh the GUI (`http://localhost:8766`, **Ctrl+Shift+R** /
+**Cmd+Shift+R**) and the new sections appear.
 
 ---
 
-## Iterate
+## Renaming a room heading
 
-Both paths produce a *draft* on the first pass. Vision-guided
-alignment (Path B) and from-description sketching (Path A) are
-roughly 80% right; the rest is a 2-minute iteration loop:
+The display label for a room comes from `rooms.<key>.name`. Ask
+your agent:
 
-> The kitchen rectangle is too small — extend it east to where the
-> island ends. Move the front door icon to the entryway, not the
-> hallway.
+> In `.sandcastle/floorplan.json`, change the `hallway` room's
+> display name to "Entryway".
 
-The agent edits one or two fields, you refresh, you compare. Three
-or four rounds is normal.
+(or edit the file directly). Hard-refresh; the heading updates.
+
+Don't change the **key**. Keys are what HA's area registry and the
+agent's `list_devices` rely on; renaming a key requires
+re-registering the area in HA and re-routing every device — a
+bigger flow than this walkthrough covers.
 
 ---
 
-## What the agent kept the same
+## Moving a device to a different room
 
-Behind the scenes, the agent **kept your room keys** (`bedroom`,
-`kitchen`, etc.) even though their display labels and rectangles
-changed. That's by design: those keys are what HA's area registry
-and the agent's `list_devices` rely on. Renaming them would require
-re-registering areas in HA and re-routing every device — a bigger
-flow than this walkthrough covers.
+In the cards view, this is purely a question of which area the
+device's HA entity sits in.
 
-So: your floor plan now looks like your home, but the simulator's
-device list is unchanged. The agent still controls
-`light.bedroom_main` whether your label says "Bedroom" or "Master
-Bedroom."
+For `prod-live` and `prod-digital-twin`: change the area in HA
+(Settings → Devices → pick the device → Area), then
+`sandcastle-sim floorplan auto --force` and refresh. The card
+moves to the new section.
 
-If you want to *truly* restructure (different number of rooms,
-totally different layout), you'd also need to edit
-`.sandcastle/topology.json` and re-onboard areas in HA — that's a
-developer-level customisation and out of scope here.
+For a customised demo (workdir floorplan.json edited by hand): edit
+the device's `area` field in `floorplan.json` directly, then
+refresh — no HA round-trip needed since you're not in prod mode.
+
+---
+
+## Config sub-entities
+
+Some HA integrations (notably Tapo lights) expose multiple
+entities per physical device — the user-facing one (`light.x`)
+plus a handful of internal switches (`switch.x_auto_update_enabled`,
+`switch.x_smooth_transitions`). The cards view renders them all,
+which clutters a room with a single physical bulb.
+
+If they bother you, ask your agent to strip them from
+`floorplan.json`:
+
+> Remove every device in `.sandcastle/floorplan.json` whose
+> entity_id matches `*_auto_update_enabled`, `*_smooth_transitions`,
+> or `*_led`.
+
+The simulator and the agent's tool surface still see them in HA;
+they just don't render as cards.
 
 ---
 
 ## Reset to the demo
 
-Two ways:
-
 ```sh
-# Option 1 — full reset; remove your custom floor plan, the seed default returns.
 rm .sandcastle/floorplan.json
-
-# Option 2 — keep your floor plan but lose the backdrop image overlay.
-# Ask your agent: "remove the backdrop from .sandcastle/floorplan.json"
 ```
 
-Either way, hard-refresh the browser to see the change.
+Hard-refresh the browser. The bundled demo's floor-plan view
+returns.
 
 ---
 
 ## Where to go next
 
-- **Add devices** to your new floor plan — see Task 3 of
-  [`your-devices.md`](your-devices.md). The `floorplan auto` placer
-  puts them in your new room rectangles automatically.
-- **Plug in real devices.** Now that the floor plan looks like your
-  home, [`adding-matter.md`](adding-matter.md) wires real Matter
+- **Add devices** to your home — see Task 3 of
+  [`your-devices.md`](your-devices.md). `floorplan auto` slots
+  them into the right room sections automatically.
+- **Plug in real devices.** Now that the GUI mirrors your home's
+  rooms, [`adding-matter.md`](adding-matter.md) wires real Matter
   hardware onto it.
 - **Add a curated scene.** A "movie night" that dims the right
-  lights for *your* layout, not the demo's.
+  lights for *your* devices, not the demo's.
 
 ---
 
@@ -176,17 +174,16 @@ Either way, hard-refresh the browser to see the change.
 
 | Symptom | Likely cause |
 | --- | --- |
-| Backdrop image doesn't render | Filename mismatch in `floorplan.json`'s `backdrop` field, or file isn't in `.sandcastle/images/`. Hard-refresh after fixing. |
-| Devices land outside their rooms after backdrop swap | Room rectangles reshaped but device coordinates still room-local relative to the *old* shape. Run `sandcastle-sim floorplan auto --force` to re-place everything. |
-| Devices in the wrong rooms | A room *key* changed (it shouldn't have). Either ask the agent to revert keys to the originals (and only update display `name`), or accept that you've stepped into the rename-a-room territory we don't cover in v1. |
-| GUI is blank (no walls, no image) | `backdrop` references a file that doesn't exist on disk. Check `.sandcastle/images/<filename>` exists and matches the `backdrop` field. |
-| `viewBox` too small / huge / off-centre | Image dimensions don't match the JSON's `viewbox`. Ask the agent to re-read the image and update `viewbox` to `[0, 0, width, height]`. |
+| A device is in the wrong section | Its HA `area` doesn't match where you expected. For prod modes, fix in HA → `floorplan auto --force` → refresh. For a hand-edited workdir, edit the device's `area` in `floorplan.json` directly. |
+| A room is missing | No device references that area. The cards view only renders sections that have devices; empty rooms are skipped. |
+| GUI still shows the SVG floor plan | The workdir copy doesn't exist yet — you're being served the bundled seed. `prod-digital-twin` / `prod-live` writes one on first run; for a hand-customised demo, copy `floorplan.json` into `<workdir>/.sandcastle/`. |
+| Cards say "MQTT" but a device is Matter/Zigbee | The protocol badge defaults to MQTT unless the integration surfaces a `protocol` attribute. Cosmetic only. |
+| Cluster of cards per physical bulb | Tapo-style multi-entity integration. See "Config sub-entities" above. |
 
 ---
 
 ## See also
 
 - [`your-devices.md`](your-devices.md) — adding and moving devices.
-- [`floorplan.md`](floorplan.md) — schema reference, vocabulary,
-  persistence model.
-- [`AGENTS.md`](../AGENTS.md) — the agent's runbook for both flows.
+- [`floorplan.md`](floorplan.md) — schema and persistence reference.
+- [`AGENTS.md`](../AGENTS.md) — the agent's runbook for both modes.

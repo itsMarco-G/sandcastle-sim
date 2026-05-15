@@ -154,8 +154,8 @@ sandcastle-sim floorplan auto
 The deterministic layout places the new device based on its type
 (light → spread along the upper third; sensor → near a wall;
 contact → bottom edge; etc.) without touching anything already in the
-file. See [`docs/floorplan.md`](floorplan.md) for the full vocabulary
-and how to nudge a placement afterwards.
+file. See [`docs/floorplan.md`](floorplan.md) for the schema and how
+the cards view groups devices by their `area`.
 
 **Manual.** Edit `<workdir>/.sandcastle/floorplan.json` (your home;
 created on first `sandcastle-sim start` from the bundled default)

@@ -1,6 +1,7 @@
-# Secrets + bootstrap output
+# Secrets + bootstrap output. Includes .env.real / .env.twin presets
+# used by scripts/use_mode.sh — both hold bearer-equivalent HA tokens.
 .env
-.env.local
+.env.*
 
 # HA runtime files (only configuration.yaml is checked in)
 ha-config/.storage/
