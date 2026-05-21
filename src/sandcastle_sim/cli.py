@@ -1677,15 +1677,40 @@ def cmd_eval(args: argparse.Namespace) -> int:
             )
         )
 
+        # The system prompt the current run used. None means the
+        # built-in default. Stamped onto saved baselines and surfaced
+        # in the diff header so A/B runs across prompts are self-
+        # describing.
+        current_prompt = (
+            _resolve_system_prompt(args.system_prompt)
+            if getattr(args, "system_prompt", None) else None
+        )
+
+        # Auto-diff: any eval run shows a diff against the latest
+        # saved baseline (if one exists), regardless of mode. Purely
+        # informational — exit code still reflects pass/fail of the
+        # current run. --diff stays the explicit "fail on regression"
+        # gate.
+        saved_at, _w, baseline_prompt, baseline = load_run(baseline_path)
+        have_baseline = bool(baseline)
+
         if args.save_baseline:
-            save_run(results, baseline_path, warmup_s=warmup_s)
+            if have_baseline:
+                entries = diff_runs(baseline, results)
+                print_diff_report(
+                    entries, saved_at=saved_at, suite_name=suite_path.name,
+                    baseline_prompt=baseline_prompt, current_prompt=current_prompt,
+                )
+            save_run(
+                results, baseline_path,
+                warmup_s=warmup_s, system_prompt=current_prompt,
+            )
             print_summary(results)
             print(f"\n  baseline saved to {baseline_path}")
             return 0
 
         if args.diff:
-            saved_at, _baseline_warmup_s, baseline = load_run(baseline_path)
-            if not baseline:
+            if not have_baseline:
                 print(
                     f"no baseline found at {baseline_path}\n"
                     f"Save one first with: sandcastle-sim eval --save-baseline",
@@ -1694,9 +1719,18 @@ def cmd_eval(args: argparse.Namespace) -> int:
                 print_summary(results)
                 return 1
             entries = diff_runs(baseline, results)
-            print_diff_report(entries, saved_at=saved_at, suite_name=suite_path.name)
+            print_diff_report(
+                entries, saved_at=saved_at, suite_name=suite_path.name,
+                baseline_prompt=baseline_prompt, current_prompt=current_prompt,
+            )
             return 1 if has_regressions(entries) else 0
 
+        if have_baseline:
+            entries = diff_runs(baseline, results)
+            print_diff_report(
+                entries, saved_at=saved_at, suite_name=suite_path.name,
+                baseline_prompt=baseline_prompt, current_prompt=current_prompt,
+            )
         print_summary(results)
         failed = [r for r in results if not r.passed]
         return 0 if not failed else 1
@@ -2268,17 +2302,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--save-baseline",
         action="store_true",
         help=(
-            "Run + save results to .sandcastle/eval-baseline.json. Do this "
-            "BEFORE making changes; afterwards use --diff to see what changed."
+            "Run + save results to .sandcastle/eval-baseline.json. If a "
+            "prior baseline exists, prints the diff against it before "
+            "overwriting so you see what changed at save time."
         ),
     )
     p_eval.add_argument(
         "--diff",
         action="store_true",
         help=(
-            "Run + diff against the saved baseline. Highlights regressions, "
-            "progressions, latency changes. Exit code non-zero on any "
-            "regression so coding agents can detect breakage automatically."
+            "Run + diff against the saved baseline, with non-zero exit "
+            "on any regression (CI gate for coding agents). Bare `eval` "
+            "already auto-diffs informationally when a baseline exists; "
+            "pass --diff to make a regression fail the command."
         ),
     )
     p_eval.add_argument(

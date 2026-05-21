@@ -629,14 +629,21 @@ def save_run(
     path: Path,
     *,
     warmup_s: Optional[float] = None,
+    system_prompt: Optional[str] = None,
 ) -> None:
     """Serialise an eval run to JSON. Includes a timestamp so the
     diff can say "baseline saved 2 hours ago", and the warmup time
-    (kept separate from per-case latencies)."""
+    (kept separate from per-case latencies).
+
+    ``system_prompt`` captures the prompt the run was executed with
+    (``None`` means the built-in default). Recorded so a later
+    auto-diff can flag "you're comparing against a baseline that
+    used a different prompt"."""
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "warmup_s": warmup_s,
+        "system_prompt": system_prompt,
         "results": [_result_to_dict(r) for r in results],
     }
     path.write_text(json.dumps(payload, indent=2))
@@ -644,19 +651,22 @@ def save_run(
 
 def load_run(
     path: Path,
-) -> Tuple[Optional[str], Optional[float], List[Dict[str, Any]]]:
-    """Read a saved eval run. Returns (saved_at, warmup_s, results-as-dicts).
+) -> Tuple[Optional[str], Optional[float], Optional[str], List[Dict[str, Any]]]:
+    """Read a saved eval run.
 
-    Returns (None, None, []) for a missing file so the caller can
-    decide whether that's an error. ``warmup_s`` is ``None`` for
-    baselines saved before warmup tracking landed.
+    Returns ``(saved_at, warmup_s, system_prompt, results-as-dicts)``.
+    Returns ``(None, None, None, [])`` for a missing file so the caller
+    can decide whether that's an error. ``warmup_s`` and
+    ``system_prompt`` are ``None`` for baselines saved before those
+    fields landed.
     """
     if not path.is_file():
-        return None, None, []
+        return None, None, None, []
     payload = json.loads(path.read_text())
     return (
         payload.get("saved_at"),
         payload.get("warmup_s"),
+        payload.get("system_prompt"),
         payload.get("results") or [],
     )
 
@@ -768,11 +778,24 @@ def has_regressions(entries: List[DiffEntry]) -> bool:
     )
 
 
+def _prompt_label(prompt: Optional[str]) -> str:
+    """Short, one-line label for a system prompt source. ``None``
+    means the built-in default."""
+    if prompt is None:
+        return "built-in"
+    first = prompt.strip().splitlines()[0] if prompt.strip() else "(empty)"
+    if len(first) > 60:
+        first = first[:57] + "..."
+    return f'override: "{first}"'
+
+
 def print_diff_report(
     entries: List[DiffEntry],
     *,
     saved_at: Optional[str] = None,
     suite_name: str = "",
+    baseline_prompt: Optional[str] = None,
+    current_prompt: Optional[str] = None,
 ) -> None:
     """Pretty-print the diff with regressions highlighted first.
 
@@ -795,6 +818,12 @@ def print_diff_report(
 
     if saved_at:
         console.print(f"  [dim]baseline saved at {saved_at}[/]")
+    if baseline_prompt != current_prompt:
+        console.print(
+            f"  [yellow]prompts differ:[/] "
+            f"[dim]baseline {_prompt_label(baseline_prompt)}  →  "
+            f"current {_prompt_label(current_prompt)}[/]"
+        )
     console.print()
 
     by_kind = {
