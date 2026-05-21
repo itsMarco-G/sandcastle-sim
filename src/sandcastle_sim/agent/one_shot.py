@@ -220,6 +220,13 @@ class OneShotAgent:
     chunks and dispatched once the stream completes. Defaults on
     because watching tokens land is the cheapest possible "the
     model is alive" signal during a long generation."""
+    system_prompt_override: Optional[str] = None
+    """Replace SYSTEM_PROMPT_BASE for this run. The device cheat
+    sheet (when enabled) is still appended on top, so entity
+    grounding survives unless the caller also passes
+    ``inject_cheat_sheet=False``. Used by ``sandcastle-sim eval
+    --system-prompt`` to A/B alternative prompt wordings against
+    the baseline without editing source."""
 
     async def run(self, user_message: str) -> OneShotResult:
         """Open MCP + httpx for one prompt and tear them down on return.
@@ -300,9 +307,10 @@ class OneShotAgent:
         cheat_sheet = (
             await _build_cheat_sheet(session) if self.inject_cheat_sheet else ""
         )
-        system_prompt = SYSTEM_PROMPT_BASE
+        base = self.system_prompt_override or SYSTEM_PROMPT_BASE
+        system_prompt = base
         if cheat_sheet:
-            system_prompt = SYSTEM_PROMPT_BASE + "\n" + cheat_sheet
+            system_prompt = base + "\n" + cheat_sheet
 
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": system_prompt},

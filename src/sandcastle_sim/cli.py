@@ -1918,9 +1918,54 @@ def cmd_agent(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------- #
 
 
+def cmd_show_prompt(args: argparse.Namespace) -> int:
+    """Print the system prompt the agent would send.
+
+    Defaults to the built-in SYSTEM_PROMPT_BASE (or the resolved
+    override). With ``--with-cheat-sheet``, opens an MCP session and
+    appends the same DEVICES block the agent inlines at runtime.
+    """
+    from .agent.one_shot import SYSTEM_PROMPT_BASE
+
+    base = (
+        _resolve_system_prompt(args.system_prompt)
+        if args.system_prompt else SYSTEM_PROMPT_BASE
+    )
+    print(base)
+
+    if not args.with_cheat_sheet:
+        return 0
+
+    import asyncio
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+    from .agent.one_shot import _build_cheat_sheet
+
+    async def _fetch() -> str:
+        async with streamablehttp_client(args.mcp_url) as (read, write, _gs):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                return await _build_cheat_sheet(session)
+
+    try:
+        cheat = asyncio.run(_fetch())
+    except Exception as exc:
+        print(
+            f"\n(could not fetch cheat sheet from {args.mcp_url}: {exc}\n"
+            f" is the MCP server running? start it with: sandcastle-sim mcp)",
+            file=sys.stderr,
+        )
+        return 1
+    if cheat:
+        print()
+        print(cheat)
+    return 0
+
+
 def _optimization_overrides(args: argparse.Namespace) -> dict:
-    """Turn ``--no-routing`` / ``--no-cheat-sheet`` flags into the
-    OneShotAgent kwargs that override the env-var-driven defaults.
+    """Turn ``--no-routing`` / ``--no-cheat-sheet`` / ``--system-prompt``
+    flags into the OneShotAgent kwargs that override the env-var-driven
+    defaults.
 
     Per-invocation flags are explicit and can't leak — that's why
     the README walkthrough uses these instead of the env vars.
@@ -1932,7 +1977,25 @@ def _optimization_overrides(args: argparse.Namespace) -> dict:
         overrides["route_tools"] = False
     if getattr(args, "no_cheat_sheet", False):
         overrides["inject_cheat_sheet"] = False
+    sp = getattr(args, "system_prompt", None)
+    if sp:
+        overrides["system_prompt_override"] = _resolve_system_prompt(sp)
     return overrides
+
+
+def _resolve_system_prompt(value: str) -> str:
+    """``--system-prompt`` accepts a path or a literal string.
+
+    If the value points to an existing file, read it (UTF-8) and
+    return its contents stripped of a single trailing newline.
+    Otherwise treat the value as the literal prompt text.
+    """
+    from pathlib import Path
+    p = Path(value)
+    if p.is_file():
+        text = p.read_text(encoding="utf-8")
+        return text[:-1] if text.endswith("\n") else text
+    return value
 
 
 def _add_workdir_arg(p: argparse.ArgumentParser) -> None:
@@ -1998,6 +2061,19 @@ def _add_agent_args(p: argparse.ArgumentParser) -> None:
             "(model has to discover devices itself). Heavier hit "
             "than --no-routing; useful for benchmarking the "
             "un-helped model."
+        ),
+    )
+    p.add_argument(
+        "--system-prompt",
+        default=None,
+        metavar="PATH_OR_TEXT",
+        help=(
+            "Override the built-in system prompt for this run. "
+            "Accepts a path to a UTF-8 text file or a literal prompt "
+            "string (if the value isn't an existing file). The device "
+            "cheat sheet is still appended unless --no-cheat-sheet "
+            "is also passed. Inspect the built-in via: "
+            "sandcastle-sim show-prompt."
         ),
     )
 
@@ -2278,6 +2354,38 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Apply without prompting.")
     p_sync.set_defaults(func=cmd_prod_sync)
 
+    p_show = sub.add_parser(
+        "show-prompt",
+        help=(
+            "Print the system prompt the agent would send. Defaults "
+            "to the base prompt only; pass --with-cheat-sheet to "
+            "fetch the device cheat sheet from a running MCP server."
+        ),
+    )
+    p_show.add_argument(
+        "--system-prompt",
+        default=None,
+        metavar="PATH_OR_TEXT",
+        help=(
+            "Preview an override instead of the built-in prompt. "
+            "Same path-or-literal rules as `eval --system-prompt`."
+        ),
+    )
+    p_show.add_argument(
+        "--with-cheat-sheet",
+        action="store_true",
+        help=(
+            "Append the auto-generated DEVICES cheat sheet by "
+            "querying the running MCP server (default URL: "
+            "http://localhost:8765/mcp/)."
+        ),
+    )
+    p_show.add_argument(
+        "--mcp-url", default="http://localhost:8765/mcp/",
+        help="MCP server URL when --with-cheat-sheet is set (default: %(default)s).",
+    )
+    p_show.set_defaults(func=cmd_show_prompt)
+
     # Prod profile: connect sandcastle-sim to a real Home Assistant.
     # The full subtree lives under sandcastle_sim.prod.cli to keep this
     # file focused on the staging surface — see docs/prod-profile-design.md.
@@ -2308,7 +2416,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     known_cmds = {
         "start", "stop", "logs",
         "up", "down", "bootstrap", "reset", "sim", "mcp", "status", "agent", "chat",
-        "eval", "floorplan",
+        "eval", "floorplan", "show-prompt",
         "prod", "prod-live", "prod-digital-twin", "prod-sync",
     }
     if argv and not argv[0].startswith("-") and argv[0] not in known_cmds:
