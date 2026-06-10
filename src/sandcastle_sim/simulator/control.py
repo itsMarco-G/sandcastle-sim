@@ -43,7 +43,7 @@ log = logging.getLogger(__name__)
 # .../sandcastle_sim/simulator/control.py -> .../sandcastle_sim/data/gui/
 GUI_DIR = Path(__file__).resolve().parent.parent / "data" / "gui"
 
-DEFAULT_HOST = os.environ.get("CONTROL_HOST", "127.0.0.1")
+DEFAULT_HOST = os.environ.get("CONTROL_HOST", "0.0.0.0")
 DEFAULT_PORT = int(os.environ.get("CONTROL_PORT", "8766"))
 
 
