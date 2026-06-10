@@ -100,7 +100,7 @@ NOISY_ATTRS = {
 
 HA_URL = os.environ.get("HA_URL", "http://localhost:8123")
 HA_TOKEN = os.environ.get("HA_TOKEN", "")
-MCP_HOST = os.environ.get("MCP_HOST", "127.0.0.1")
+MCP_HOST = os.environ.get("MCP_HOST", "0.0.0.0")
 MCP_PORT = int(os.environ.get("MCP_PORT", "8765"))
 
 
@@ -410,6 +410,8 @@ async def turn_on(
     if not entity_id:
         return {"error": "entity_id is required"}
     domain = _domain(entity_id)
+    if domain == "scene":
+        return await apply_scene(entity_id)
     if domain not in ("light", "switch"):
         return {
             "error": (
@@ -452,6 +454,8 @@ async def turn_off(entity_id: str) -> Dict[str, Any]:
     if not entity_id:
         return {"error": "entity_id is required"}
     domain = _domain(entity_id)
+    if domain == "scene":
+        return await _turn_off_scene(entity_id)
     if domain not in ("light", "switch"):
         return {
             "error": (
@@ -467,6 +471,40 @@ async def turn_off(entity_id: str) -> Dict[str, Any]:
     except RuntimeError as exc:
         return {"error": f"HA service call failed: {exc}"}
     return await _post_control_state(ha, entity_id)
+
+
+async def _turn_off_scene(scene_id: str) -> Dict[str, Any]:
+    """'Turn off' a scene by switching off the entities it controls.
+
+    HA scenes are apply-only -- there is no native deactivate. The
+    meaningful inverse of activating a scene is turning off the
+    light/switch members it set, which is what users mean by
+    "turn off <scene>".
+    """
+    eid = _scene_entity_id(scene_id)
+    if not eid.startswith("scene."):
+        return {"error": f"resolved entity_id is not a scene: {eid!r}"}
+    ha = await _get_ha()
+    state = await ha.get_state(eid)
+    if not state:
+        return {"error": f"scene not found: {eid}"}
+    members = state.get("attributes", {}).get("entity_id") or []
+    targets = [m for m in members if _domain(m) in ("light", "switch")]
+    if not targets:
+        return {"error": f"scene {eid} controls no light/switch members to turn off"}
+    try:
+        await ha.call_service(
+            "homeassistant", "turn_off", service_data={"entity_id": targets}
+        )
+    except RuntimeError as exc:
+        return {"error": f"HA service call failed: {exc}"}
+    return {
+        "entity_id": eid,
+        "friendly_name": state.get("attributes", {}).get("friendly_name", eid),
+        "domain": "scene",
+        "action": "turned_off_members",
+        "turned_off": targets,
+    }
 
 
 @mcp.tool()
