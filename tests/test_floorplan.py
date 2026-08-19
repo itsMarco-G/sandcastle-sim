@@ -303,3 +303,33 @@ def test_resolve_via_env_var(tmp_path, monkeypatch):
     fp.seed_workdir(tmp_path)
     p = fp.resolve_floorplan_path()  # no arg
     assert p == tmp_path / ".sandcastle" / "floorplan.json"
+
+
+# --- Bundled-demo detection (drives floorplan-vs-cards GUI view) ----------- #
+# `seed_workdir_defaults` copies the bundled defaults into the workdir
+# whenever they're absent, so `start` always leaves a workdir copy. A
+# path-only check therefore reported the untouched demo as customised
+# and pinned the GUI to the cards view, with no way back short of
+# deleting the file after every start.
+
+
+def test_is_bundled_demo_true_for_seed_path():
+    seed = fp.seed_floorplan_path()
+    assert fp.is_bundled_demo(seed, fp.load_floorplan(seed))
+
+
+def test_is_bundled_demo_true_for_workdir_copy_of_seed(tmp_path):
+    seed = fp.seed_floorplan_path()
+    copy = tmp_path / "floorplan.json"
+    copy.write_text(seed.read_text())
+    assert fp.is_bundled_demo(copy, fp.load_floorplan(copy))
+
+
+def test_is_bundled_demo_false_for_customised_copy(tmp_path):
+    seed = fp.seed_floorplan_path()
+    data = fp.load_floorplan(seed)
+    room = list(data["rooms"])[0]
+    data["rooms"][room]["name"] = "My Lounge"
+    copy = tmp_path / "floorplan.json"
+    copy.write_text(json.dumps(data))
+    assert not fp.is_bundled_demo(copy, data)

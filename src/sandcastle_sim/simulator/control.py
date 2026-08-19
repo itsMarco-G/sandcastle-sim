@@ -166,9 +166,9 @@ def _build_app(devices: List[Device]) -> web.Application:
         # spatial layout and scales to arbitrary HA inventories.
         from ..floorplan import (
             FloorplanError,
+            is_bundled_demo,
             load_floorplan,
             resolve_floorplan_path,
-            seed_floorplan_path,
         )
 
         path = resolve_floorplan_path()
@@ -184,7 +184,7 @@ def _build_app(devices: List[Device]) -> web.Application:
                 {"error": f"floorplan.json invalid: {exc}"},
                 status=500,
             )
-        data["view"] = "floorplan" if path == seed_floorplan_path() else "cards"
+        data["view"] = "floorplan" if is_bundled_demo(path, data) else "cards"
         return web.json_response(data)
 
     async def health(_request: web.Request) -> web.Response:

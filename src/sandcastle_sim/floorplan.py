@@ -88,6 +88,28 @@ def resolve_floorplan_path(workdir: Optional[Path] = None) -> Path:
     return seed_floorplan_path()
 
 
+def is_bundled_demo(path: Path, data: dict) -> bool:
+    """True when the active floorplan is still the bundled demo.
+
+    Decided on CONTENT, not path. ``seed_workdir_defaults`` copies the
+    bundled defaults into the workdir whenever they're absent, so a
+    path comparison alone reports the untouched demo as customised --
+    and the documented "return to demo" recipe (remove the workdir
+    copies, then ``stop && start``) could never restore the floor-plan
+    view, because the ``start`` re-created the file the ``rm`` removed.
+
+    A workdir copy that still matches the seed IS the demo; only a
+    genuinely customised one (prod-digital-twin, prod-live, hand-edits)
+    should fall back to the room-grouped cards view.
+    """
+    if path == seed_floorplan_path():
+        return True
+    try:
+        return load_floorplan(seed_floorplan_path()) == data
+    except (FileNotFoundError, FloorplanError):
+        return False
+
+
 def resolve_images_dir(workdir: Optional[Path] = None) -> Optional[Path]:
     """Return ``<workdir>/.sandcastle/images/`` if it exists, else None."""
     if workdir is None:
